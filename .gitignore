@@ -1,1 +1,37 @@
+# Original wheel from test.pypi.org (sources extracted into concept_to_concept/ and js/)
 concept_association_tool-0.0.42-py2.py3-none-any.whl
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Hugging Face model cache (the code currently uses cache_dir="./")
+models--*/
+.locks/
+
+# Pipeline outputs (generated images and CSVs)
+experiments/
+experiments_*/
+images/tmp/
+
+tests/
+
+# CLIP embedding cache read by clean_utils.get_clip_distances
+clip_embeddings.npy
+
+# Frontend build tooling
+node_modules/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -6,8 +6,6 @@ from nltk.stem import WordNetLemmatizer
 import re
 import nltk
 import warnings
-import spacy
-import subprocess
 
 import cv2
 import matplotlib.pyplot as plt
@@ -32,15 +30,22 @@ from scipy.spatial.distance import cosine
 warnings.filterwarnings("ignore", message="Discarded redundant search for Synset*")
 
 
-nltk.download("wordnet")
+_nlp = None
 
 
-try:
-    nlp = spacy.load("en_core_web_sm")
-except OSError:
-    # print("Downloading the spaCy English model...")
-    subprocess.run(["python", "-m", "spacy", "download", "en_core_web_sm"], check=True)
-    nlp = spacy.load("en_core_web_sm")
+def nlp(text):
+    """Run spaCy's English model, loading it on first use (the Widget never needs it)."""
+    global _nlp
+    if _nlp is None:
+        try:
+            import spacy
+            _nlp = spacy.load("en_core_web_sm")
+        except (ImportError, OSError) as e:
+            raise ImportError(
+                "This function needs spaCy and its English model: "
+                "pip install spacy && python -m spacy download en_core_web_sm"
+            ) from e
+    return _nlp(text)
 
 
 # Initialize the WordNet lemmatizer
@@ -556,6 +561,9 @@ def filter_df_by_label(df, search_string, exclude_string):
 
 
 def get_clip_distances(unique_labels, my_device):
+    if len(unique_labels) == 0:
+        return np.zeros((0, 0), dtype=np.float32)
+
     # Set device and initialize model and tokenizer
     if my_device:
         device = my_device
