@@ -166,6 +166,18 @@ All 30 images in `experiments_full/` (old `microsoft/Florence-2-large` remote co
 - **End to end:** generate (2 prompts × 2 images) → detect (Florence-2, with captions) → extract (WordNet) → CSV round trip → metrics took 23 s and produced 39 detections and 43 concepts. The manifest held all three stages.
 - diffusers logs harmless warnings ("modules ... should be kept in float32: []", `upcast_vae` deprecation) from inside its SDXL pipeline.
 
+### Build step 4: viz
+
+- `viz.plot_concept(examples, mode="crop", ncols=5, show_prompt=True, image_root=None, tile_size=2.5, title=None)`, taking the output of `metrics.concept_examples`.
+  - **`mode="crop"`:** one tile per box, cropped to the box. Coordinates are rounded outward and clamped to the image.
+  - **`mode="box"`:** one tile per image, with all of that image's boxes drawn. This covers `one_per_image=False` without repeating the same image.
+  - Rows with no box show the whole image, so v2 box-less detectors already work.
+  - **Additions to the spec:** `image_root` (generated `image_path`s are relative to the output folder), `tile_size` and `title`.
+  - Returns a `matplotlib.figure.Figure` that isn't registered with pyplot, so notebooks display it once and scripts don't accumulate open figures.
+- `io.resolve_image_path` replaces the private `_resolve` helper that `pipeline` and `viz` each had.
+- Tests: 102. The viz tests cover crop sizes (rounding and clamping), crop contents, box mode grouping and box counts, captions and title, missing boxes, absolute paths, no pyplot registration, and bad arguments.
+- Visual check: crop and box figures for `woman` from the step 3 smoke run (SDXL-Lightning + Florence-2) look right.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.

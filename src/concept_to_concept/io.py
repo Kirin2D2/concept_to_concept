@@ -25,6 +25,13 @@ TABLE_FILES = {
 MANIFEST_FILE = "manifest.json"
 
 
+def resolve_image_path(image_path: str, image_root: str | Path | None) -> Path:
+    """An images-table image_path as a filesystem path: relative paths are resolved against
+    image_root (the output folder for images the package wrote); absolute paths are unchanged."""
+    path = Path(image_path)
+    return path if image_root is None or path.is_absolute() else Path(image_root) / path
+
+
 def _table_path(out_dir: str | Path, table: str) -> Path:
     if table not in TABLE_FILES:
         raise ValueError(f"table must be one of {list(TABLE_FILES)}, got {table!r}")

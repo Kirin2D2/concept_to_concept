@@ -114,7 +114,15 @@ Common optional params:
    sampled image.
    Stays in metrics: it returns only paths and boxes and reads no files.
 
-viz.plot_concept(examples, mode="crop", ncols=5, show_prompt=True) -> matplotlib Figure
+viz.plot_concept(examples, mode="crop", ncols=5, show_prompt=True, image_root=None,
+                 tile_size=2.5, title=None) -> matplotlib Figure
    Takes the output of concept_examples.
-   mode="crop": grid of cropped regions. mode="box": full images with the box drawn.
-   show_prompt captions each tile with its prompt.
+   mode="crop": one tile per box, cropped to the box (rounded outward, clamped to the image).
+   mode="box":  one tile per image, the full image with all of its boxes drawn (several boxes
+                per image when concept_examples was called with one_per_image=False).
+   A row whose box columns are all missing shows the whole image, with no box.
+   show_prompt captions each tile with its prompt. Relative image paths are resolved against
+   image_root (the output folder for generated images). ValueError for an unknown mode,
+   empty examples or ncols < 1.
+   The Figure is not registered with pyplot, so a notebook displays it once; save it with
+   fig.savefig().

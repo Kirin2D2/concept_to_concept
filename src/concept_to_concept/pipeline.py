@@ -43,11 +43,6 @@ IMAGE_DIR = "images"
 _LIBRARIES = ("numpy", "pandas", "pillow", "torch", "diffusers", "transformers", "nltk", "spacy")
 
 
-def _resolve(image_path: str, image_root: str | Path | None) -> Path:
-    path = Path(image_path)
-    return path if image_root is None or path.is_absolute() else Path(image_root) / path
-
-
 def _library_versions() -> dict[str, str]:
     versions = {"python": platform.python_version(), "concept_to_concept": __version__}
     for name in _LIBRARIES:
@@ -296,7 +291,7 @@ def detect(
     caption_rows = []
     for start in range(0, len(images), chunk_size):
         chunk = images.iloc[start : start + chunk_size]
-        opened = [Image.open(_resolve(p, image_root)) for p in chunk["image_path"]]
+        opened = [Image.open(tables_io.resolve_image_path(p, image_root)) for p in chunk["image_path"]]
         try:
             if return_captions:
                 captions, results = detector.detect_with_captions(opened)

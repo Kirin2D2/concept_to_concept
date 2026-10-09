@@ -85,7 +85,7 @@ BUILD PLAN (v1)
 1. Tables, ids, io, metrics. (done)
 2. Florence-2 detector, interim WordNet extractor, pipeline detect/extract. (done)
 3. SDXL-Lightning generator, pipeline generate / images_from_files, manifest.json. (done)
-4. viz.
+4. viz. (done)
 5. spaCy ConceptExtractor (design to be agreed first).
 6. Case Study 1 reproduction, using the spaCy extractor.
 
