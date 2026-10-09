@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "concept_to_concept"
+version = "0.1.0.dev0"
+description = "Concept-level audits of text-to-image generators."
+readme = "project_overview.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "pandas>=2",
+    "pillow",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+sdxl = ["torch", "diffusers", "transformers>=4.56,<5", "accelerate", "safetensors", "huggingface_hub"]
+florence = ["torch", "transformers>=4.56,<5", "timm", "einops"]
+wordnet = ["nltk"]
+all = ["concept_to_concept[sdxl,florence,wordnet]"]
+dev = ["pytest"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/concept_to_concept"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["gpu: needs a CUDA GPU and model downloads (deselected by default)"]
+addopts = "-m 'not gpu'"

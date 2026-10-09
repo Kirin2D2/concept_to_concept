@@ -50,8 +50,11 @@ Notation (the paper uses N = number of prompts and K = images per prompt; this s
 
 Common optional params:
   prompts: list[str] | None = None   restrict to images from these prompts (exact match)
-  min_count: int = 1                 drop concepts with n(c) < min_count
+  min_count: int = 1                 drop concepts with n(c) < min_count. n(c) is counted across all
+                                     images (after the prompts restriction), never per prompt.
   top_k: int | None = None           keep only the top k rows
+  strict: bool = False               concept rows whose image_id is not in `images` are dropped with a
+                                     warning giving their count; strict=True raises ValueError instead.
 
 1. concept_frequency(concepts, images, denominator="images", ...) -> DataFrame
    Columns [concept, count, frequency], sorted by frequency, highest first.
@@ -71,8 +74,10 @@ Common optional params:
        frequency = n_t(c) / K_t
    denominator="image_concept_pairs":
        frequency = n_t(c) / sum over c' of n_t(c')
-   Every prompt in `images` appears in the output. A prompt with no concepts (after filtering)
-   gets one row: concept=<NA>, count=0, n_images=K_t, frequency=0.0.
+   A prompt whose images have no concepts at all gets one placeholder row:
+   concept=<NA>, count=0, n_images=K_t, frequency=0.0 (under either denominator).
+   min_count filters on n(c) across all images, not per prompt. A prompt whose concepts are all
+   removed by min_count gets no rows and no placeholder.
 
 3. cooccurrence_matrix(concepts, images, ...) -> square DataFrame indexed by concept
    C[c, c'] = P(c, c') = n(c, c') / M   (paper Eq. 5)

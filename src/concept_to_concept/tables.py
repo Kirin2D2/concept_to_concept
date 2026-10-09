@@ -1,0 +1,45 @@
+"""Column definitions and validation for the images, detections and concepts tables.
+
+Boxes are xyxy in absolute pixels. See functions_spec.md, TABLES.
+"""
+
+from __future__ import annotations
+
+import pandas as pd
+
+BOX_COLUMNS = ["x1", "y1", "x2", "y2"]
+
+IMAGES_COLUMNS = ["image_id", "image_path", "prompt", "width", "height", "seed"]
+DETECTIONS_COLUMNS = ["detection_id", "image_id", "raw_label", *BOX_COLUMNS, "score", "detector"]
+CONCEPTS_COLUMNS = ["image_id", "detection_id", "concept", *BOX_COLUMNS, "score"]
+
+# Columns that hold IDs. They must be read as strings: a hex ID such as "1234e567" would
+# otherwise be parsed as a float.
+ID_COLUMNS = ["image_id", "detection_id"]
+
+
+def _check(df: pd.DataFrame, columns: list[str], key: list[str], table: str) -> None:
+    missing = [c for c in columns if c not in df.columns]
+    if missing:
+        raise ValueError(f"{table} table is missing columns {missing}")
+    dupes = df.duplicated(subset=key)
+    if dupes.any():
+        raise ValueError(f"{table} table has {int(dupes.sum())} rows with a duplicate key {key}")
+
+
+def validate_images(images: pd.DataFrame) -> None:
+    """Raise ValueError unless `images` has every images column and unique image_id.
+
+    Extra columns are allowed and passed through unchanged.
+    """
+    _check(images, IMAGES_COLUMNS, ["image_id"], "images")
+
+
+def validate_detections(detections: pd.DataFrame) -> None:
+    """Raise ValueError unless `detections` has every detections column and unique detection_id."""
+    _check(detections, DETECTIONS_COLUMNS, ["detection_id"], "detections")
+
+
+def validate_concepts(concepts: pd.DataFrame) -> None:
+    """Raise ValueError unless `concepts` has every concepts column and unique (detection_id, concept)."""
+    _check(concepts, CONCEPTS_COLUMNS, ["detection_id", "concept"], "concepts")

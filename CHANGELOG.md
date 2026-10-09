@@ -13,16 +13,42 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
 - Split plotting into a `viz` module. `concept_examples` stays in `metrics`, because it reads no files.
 - Renamed `denominator="detections"` to `"image_concept_pairs"`.
 - `cooccurrence_matrix` applies `min_count` before building the dense matrix.
-- `concept_frequency_by_prompt`: a prompt with no concepts gets one row with `concept=<NA>, count=0, n_images=K_t, frequency=0.0`, so it stays visible and keeps its image count.
+- `concept_frequency_by_prompt`: a prompt whose images have no concepts at all gets one row with `concept=<NA>, count=0, n_images=K_t, frequency=0.0`, so it stays visible and keeps its image count. A prompt whose concepts are all removed by `min_count` gets no rows and no placeholder.
+- `min_count` filters on n(c) across all images (after the `prompts` restriction), never per prompt.
+- New common parameter `strict`: concept rows whose `image_id` isn't in `images` are dropped with a warning giving their count; `strict=True` raises instead.
 - Moved lemmatization into v1.
 - Default Detector is Florence-2 caption + grounding (`<MORE_DETAILED_CAPTION>` then `<CAPTION_TO_PHRASE_GROUNDING>`), loaded natively from `florence-community/Florence-2-large` without `trust_remote_code`. The old remote-code path fails from transformers 4.54 onward. Pinned `transformers>=4.56,<5`.
 - Default ConceptExtractor is WordNet (tangibility filter + lemmatizer). spaCy moved to v2. Added an overridable `always_keep` list, defaulting to the old NSFW word list, and documented why it exists.
 - Added hash-based IDs (`seed`, `image_id`, `detection_id`), a required `base_seed` and `manifest.json`. Fingerprints cover model and sampling settings only; runtime settings live only in the manifest.
 - Duplicate prompts and duplicate files (same content hash) are dropped with a warning. Added `images_from_files(df, prompt_col=, image_col=)`, which accepts paths, bytes or PIL images.
 
+### Build step 1: package skeleton, tables, ids, io, metrics
+
+- `pyproject.toml`: hatchling, `src/` layout, Python >=3.10. Core depends on numpy, pandas, pillow and matplotlib. Extras: `[sdxl]`, `[florence]`, `[wordnet]`, `[all]`, `[dev]`. GPU tests are marked `gpu` and deselected by default.
+- `tables.py`: column lists for `images`, `detections` and `concepts`, and validators that check the columns and the unique key of each table.
+- `ids.py`: `fingerprint`, `derive_seed`, `generated_image_id`, `file_image_id`, `detection_id`, as in the spec.
+- `io.py`: `write_table` / `read_table` (CSV) and `write_manifest` / `read_manifest`.
+  - IDs are read as strings, because a hex ID like `1234e567` would otherwise be parsed as a float.
+  - Only empty cells are read as missing. Otherwise pandas turns labels such as `nan` (a WordNet noun), `NA` or `null` into missing values.
+- `metrics.py`: the five spec functions.
+  - Concepts whose `image_id` isn't in `images` are dropped, so M and n(c) always refer to the same images. This happens with a warning giving the count, or raises with `strict=True`. Rows removed only by the `prompts` restriction don't trigger it.
+  - `min_count` filters on n(c) across all images, not per prompt (now also in the spec).
+  - Ties are broken by concept name, so output order is deterministic.
+  - `cooccurrence_matrix` builds n(c, c') with a self-join on `image_id`, not a Python loop over pairs. `top_k` keeps the k most frequent concepts.
+  - `cooccurs_with` computes row X directly, without building the matrix.
+  - `concept_examples` raises `ValueError` for a concept that never appears, consistent with `cooccurs_with`. It sorts image IDs before sampling, so the result depends only on `seed`. It also accepts `prompts`. When an image has some scored and some unscored boxes, the highest score wins; area is used only when all of that image's scores are null.
+- Tests: 40, against hand-computed values on a 5-image fixture. They cover:
+  - zero-detection images lowering P(c);
+  - several boxes of one concept in one image counted once;
+  - exact prompt matching ("a" and "man" don't match "a woman");
+  - placeholder rows under both denominators;
+  - cooccurrence diagonal = P(c);
+  - `image_concept_pairs` frequencies summing to 1.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
-- `.venv`: bootstrapped pip with `ensurepip`, upgraded transformers 4.49.0 → 4.57.6, installed pytest.
+- `.venv`: bootstrapped pip with `ensurepip`, upgraded transformers 4.49.0 → 4.57.6, installed pytest, and installed this package in editable mode.
+- `.venv`: uninstalled the old wheel `concept_association_tool` 0.0.42. It installed its own `concept_to_concept/` into site-packages, which shadowed the editable install, and its import downloaded WordNet.
 - Deleted `_pending_deletion/` except `experiments_full/`, which is kept as the Florence-2 parity reference and for the Case Study 1 reproduction.
 - Moved resuming, box-less detectors, conditional and lift co-occurrence, synonyms and hierarchies, axis columns and parquet to the v2 list.
