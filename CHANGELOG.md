@@ -187,7 +187,8 @@ All 30 images in `experiments_full/` (old `microsoft/Florence-2-large` remote co
 - **`examples/demo.ipynb`:** a walk-through of the pipeline for the paper's author, committed executed with outputs, and reading the 900-image QA run from `RUN_DIR`. It has nine sections: overview and manifest, `generate` and `images_from_files`, detect, extract (both filters), P(c) with both denominators and `min_count`, P(c | prompt) with pooling and the placeholder row, co-occurrence, `plot_concept` crop and box modes, and Case Study 1 against the paper.
   - The GPU cells (generate with 2 prompts × 4 images; Florence-2 on 3 images) are guarded by `RUN_GPU = False`. Their committed outputs come from one real run with `RUN_GPU=True`.
   - The old pipeline's 30 images are read from `OLD_IMAGES_DIR`. That section is skipped if the folder is missing.
-  - No run data is in the repo, figures are embedded at low dpi, and displayed paths are shortened.
+  - No run data is in the repo, and displayed paths are shortened.
+  - **Review fixes:** in the notebook only, tile captions drop the shared "A photo of a " prefix, so they no longer overlap on narrow crops. Crop, box and heatmap figures are now embedded at 100 dpi (up from 55–70) so clothing detail is visible. The 2a thumbnail overview stays at 70 dpi to keep the file at 1.32 MB. The notebook was re-executed with `RUN_GPU=True` and the flag reset to `False`.
 
 ### Environment
 
