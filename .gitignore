@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+.vscode/
+
+# Old outputs kept temporarily as a reference; delete after the Case Study 1 reproduction.
+_pending_deletion/

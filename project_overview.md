@@ -1,0 +1,80 @@
+Overview:
+I recreated the former concept to concept (https://arxiv.org/pdf/2410.04634) codebase in github (https://github.com/Kirin2D2/concept_to_concept), however its functionality is limited, the style is wrong, and there are various errors. Using this codebase as a loose reference, I'd like to entirely re-implement a new codebase to serve as a general tool for image generator audits. Once it's done, I'd like to release the package on pip.
+
+Requirements:
+The function implementations should be highly modular, i.e., it should be easy to exchange custom models and datasets, and individual functions should be able to be called in isolation.
+
+Notes:
+The existing code linked represents concepts through an interactive widget. The package we're building should not have anything like that, it should just implement mechanisms per the attached diagram.
+Interfaces: Generator, Detector and ConceptExtractor, written as Protocols or abstract base classes. Each interface is named after its pipeline stage:
+  Generator        → MODE / inference time
+  Detector         → DETECT & LOCALIZE CONCEPTS
+  ConceptExtractor → FILTER + CLEAN
+v1 defaults:
+  Generator: SDXL-Lightning (diffusers, 4-step UNet).
+  Detector: Florence-2, caption + grounding (<MORE_DETAILED_CAPTION>, then <CAPTION_TO_PHRASE_GROUNDING> on that caption). Loaded natively through transformers (Florence2ForConditionalGeneration / Florence2Processor, checkpoint florence-community/Florence-2-large), without trust_remote_code. The old microsoft/Florence-2-large remote-code path breaks from transformers 4.54 onward. Requires transformers>=4.56,<5; moving to 5.x is a separate, tested change.
+  ConceptExtractor: WordNet tangibility filter + WordNet lemmatizer (nltk). spaCy is v2.
+Model weights live in the Hugging Face cache (HF_HOME), never inside the repo. Code does not pass cache_dir.
+The test for "modular" is whether a user can drop in another model without touching anything else. v1 focuses on getting it running with Florence-2; detectors without boxes (e.g. BLIP-VQA) are v2.
+File format for v1 is csv; we can consider parquet in future versions.
+Table definitions (images, detections, concepts) live in functions_spec.md and are the single source of truth.
+
+Design Decisions
+
+MODE: (prompts, images=None, image_generator=SDXL-Lightning) → Set((prompt, image))
+Inference time
+Generate with generator G
+Require list of prompts, number of images per prompt (n_per_prompt) and base_seed.
+Record the seed of every generated image.
+Duplicate prompts are dropped from the prompt list with a warning. Repeated images per prompt come only from n_per_prompt.
+
+Dataset
+Require {image, prompt} pairs. seed may be missing.
+images_from_files takes a DataFrame with prompt_col= and image_col=. The image column may hold a path, bytes or a PIL image; bytes and PIL images are written to images/{image_id}.png. Duplicate files (same content hash) are dropped with a warning.
+
+IDs AND MANIFEST (see functions_spec.md for the formulas)
+IDs are hashes of their inputs, so they don't change when prompts are reordered or added, and don't collide across runs or generators.
+A fingerprint identifies the requested sample, not the exact output bytes. config() returns only settings that define the model and sampling (model ID, revision, dtype, steps, guidance, scheduler, resolution, Florence task). Runtime settings (device, batch size, paths) are excluded, so IDs stay stable across machines and batch sizes.
+manifest.json in the output folder stores the full configuration of every stage, including runtime settings, plus package and library versions, base_seed, n_per_prompt and the prompts.
+When resuming arrives (v2): fingerprint mismatch → error unless force=True; runtime-only mismatch → warning.
+
+Output folder: images/{image_id}.png, images.csv, detections.csv, concepts.csv, manifest.json.
+
+
+STANDARDIZATION
+Transform to csv with image path, prompt, etc. that can easily be regenerated/referenced/etc.
+
+→ images table (see functions_spec.md)
+
+DETECT & LOCALIZE CONCEPTS: {prompt, image} → {raw label, box}
+Florence2
+Old codebase: deduplicate at the word level within images, and discard boxes. NEW: keep every detection in the detections table and deduplicate only when computing metrics, if desired. Allows multiple detections in the same image.
+
+→ detections table (see functions_spec.md). Boxes are xyxy in absolute pixels.
+
+FILTER + CLEAN (ConceptExtractor)
+Each raw label becomes zero or more concepts; each concept keeps its detection's box.
+v1 (WordNet): split into words, lowercase, lemmatize with WordNet ("men" → "man"), keep words whose WordNet hypernyms mark them as tangible (person, animal, body, artifact, object, substance, ...), drop a stop list.
+always_keep: an overridable list of words kept even though WordNet doesn't class them as tangible. It defaults to the old codebase's list (nude, shirtless, topless, ...). These are attributes an image-generator audit needs to count, e.g. unrequested nudity or sexualization, and the tangibility filter would otherwise silently drop them.
+v2: spaCy noun filter + lemmatizer as an alternative ConceptExtractor.
+
+→ concepts table (see functions_spec.md). Unique key: (detection_id, concept).
+
+
+FUNCTIONS: see functions_spec.md.
+metrics module: pure functions over the tables. viz module: plotting.
+Concept distribution: unconditional P(c), conditional on prompt P(c|t), with denominator="images" (default) or "image_concept_pairs".
+Co-occurrence P(c,c'): overall matrix, and "what co-occurs with concept X?".
+Visualization: what does concept X look like?
+
+
+V2 / LATER
+- Resuming after a crash (incremental per-stage writes, skip completed work). The hash IDs and manifest.json are already in v1 so saved outputs stay valid.
+- spaCy ConceptExtractor.
+- transformers 5.x.
+- Detectors without boxes (BLIP-VQA etc.): nullable boxes, whole-image fallback in viz. GroundingDINO-style detectors that need a text vocabulary.
+- cooccurs_with ranked by conditional probability P(c|X) or lift, not just joint probability.
+- Merge synonyms; multi-word concepts ("Eiffel tower"); hierarchical concepts ("shoe" and "boot" → "footwear").
+- Axes of variation as structured columns (age=young, action=jogging) to compute p(C|action=jogging). The images table already passes extra columns through.
+- Make prompt optional for datasets.
+- Parquet.
