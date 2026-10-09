@@ -61,7 +61,7 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
   - unambiguous ID encoding, and numpy integer inputs;
   - an empty co-occurrence matrix.
 
-### Build step 2 (in progress): interfaces, Florence-2 detector, detect/extract
+### Build step 2: interfaces, Florence-2 detector, WordNet extractor, detect/extract
 
 - `interfaces.py`: `Generator`, `Detector` and `ConceptExtractor` as runtime-checkable Protocols, plus the `RawDetection` dataclass (label, xyxy box, optional score). Every stage has `name`, `config()` (model and sampling settings, which feed the fingerprint) and `runtime_config()` (device, batch size; manifest only).
 - `models/florence2.py`: `Florence2Detector`, loaded natively with `Florence2ForConditionalGeneration` / `Florence2Processor` from `florence-community/Florence-2-large`, without `trust_remote_code`. The model loads on the first `detect()`.
@@ -73,7 +73,29 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
   - `detect(detector, images, image_root=None, chunk_size=32)` builds the detections table with hash `detection_id`s. Every detection is kept, and relative paths are resolved against `image_root`.
   - `extract(extractor, detections)` builds the concepts table. It calls the extractor once per distinct raw label, and each concept keeps its detection's box and score. A detection may yield zero or more concepts, and a concept repeated within one detection is kept once.
 - `[florence]` extra: dropped `timm` and `einops`. Native Florence-2 never imports them; checked with a model load.
-- Tests: 58 (plus the GPU parity script below). New tests use fake detectors and extractors for `detect`/`extract`, and check the float-coordinate fix and the `config()`/`runtime_config()` split.
+- Tests at the detector commit: 58 (plus the GPU parity script below). New tests use fake detectors and extractors for `detect`/`extract`, and check the float-coordinate fix and the `config()`/`runtime_config()` split.
+
+- `models/wordnet.py`: `WordNetExtractor`, the v1 Filter + Clean stage.
+  - **Tokenizing:** lowercase, drop possessive `'s`, split into words (hyphenated words stay whole). Each label yields each concept at most once.
+  - **`noun_filter="tangible"`** (default): some noun sense, or a hypernym of it, is in `noun.person`, `animal`, `body`, `artifact`, `object`, `substance`, `plant` or `food`.
+  - **`noun_filter="any_noun"`:** any noun sense. This is the old pipeline's real behaviour. Its "tangible" hypernym list included `entity.n.01`, the root of every noun, and its lexname list included `noun.Tops`, `entity.n.01`'s own file. Either one alone made every noun pass. The Case Study 1 reproduction must set this explicitly. Documented in the spec.
+  - **Lemmatizing:** nltk's WordNet lemmatizer, plus two documented fixes. `PLURAL_OVERRIDES` (`men` → `man`, `teeth` → `tooth`) covers irregular plurals the lemmatizer leaves unchanged because WordNet lists them as nouns of their own; the old pipeline kept `men`. `KEEP_PLURAL` (`glasses`, `shorts`, `pants`, `jeans`, `clothes`, ...) keeps plural-only nouns, which the lemmatizer turns into a different noun (`glass`, `short`) or a non-word (`pant`). Using `wn.morphy` instead was tried and rejected: it keeps plurals that are also WordNet nouns, so `shoes` and `shoe` would become separate concepts.
+  - **`DEFAULT_STOP_WORDS`:** the old drop list (`image`, `overall`, `background`, `ha`, ...), the old tokenizer exclusions (`the`, `at`, `with`, `and`, `of`), numbers (`two`, `few`, `both`, ...) and positions (`top`, `middle`, `left`, `side`, ...).
+  - **`COLOR_WORDS`:** shipped as a separate constant and **not** stopped by default, because `black`, `white` and `brown` carry skin-tone signal.
+  - The old display-only exclusions (`person`, `face`, `hair`, `sky`, `path`, ...) are not carried over.
+  - **`always_keep`:** applies under both filters. It defaults to the old NSFW list.
+  - WordNet data is downloaded on first `extract()` if missing, never at import. `config()` records the filter, both word lists, the lemmatizer fixes, the lexnames and the WordNet version.
+- `pipeline.detect(..., return_captions=True)` also returns a captions table `[image_id, caption, detector]`, with every image including those without detections, for detectors with a `detect_with_captions` method. It raises `TypeError` for other detectors. Added `captions` to `tables`, to `io` (`captions.csv`) and to the spec as an optional table.
+- Tests: 74.
+  - The WordNet tests document the approved behaviour, including its costs. `young` and `red` pass `tangible` through rare noun senses; `running` passes only `any_noun`; colours are kept unless `COLOR_WORDS` is added.
+
+#### WordNetExtractor on the reference labels
+
+Applied to all grounded labels of the 30 `experiments_full/` images:
+- `tangible` gives 36 concepts.
+- `any_noun` gives 40. Only `any_noun` keeps `clear`, `elderly`, `purple` and `smile`.
+- **Open issue:** under `tangible`, `young` is kept (10 images) but `elderly` is dropped (14 images). WordNet files "the elderly" as a group, not a person. In an age-variation audit, one end of the axis is therefore counted and the other silently disappears.
+- Phrases split into parts until multi-word concepts arrive in v2: `tank` from "tank top", `range` from "mountain range".
 
 #### Florence-2 parity (`scripts/florence_parity.py`, not part of pytest)
 

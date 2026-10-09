@@ -27,6 +27,11 @@ never a single bbox column.
               Unique key: (detection_id, concept).
               There is no prompt column; join to images on image_id.
 
+  captions:   optional; one row per image, from detectors that caption images
+              (pipeline.detect(..., return_captions=True), e.g. Florence-2 caption + grounding)
+              [image_id, caption, detector]
+              Every image appears, including images with no detections.
+
 IDS
   Inputs are hashed as a JSON list (Python json.dumps with default settings, UTF-8), so no
   prompt text can make two different inputs encode the same way. All hashes are sha256 hex

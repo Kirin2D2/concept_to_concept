@@ -38,7 +38,7 @@ A fingerprint identifies the requested sample, not the exact output bytes. confi
 manifest.json in the output folder stores the full configuration of every stage, including runtime settings, plus package and library versions, base_seed, n_per_prompt and the prompts.
 When resuming arrives (v2): fingerprint mismatch → error unless force=True; runtime-only mismatch → warning.
 
-Output folder: images/{image_id}.png, images.csv, detections.csv, concepts.csv, manifest.json.
+Output folder: images/{image_id}.png, images.csv, detections.csv, concepts.csv, captions.csv (optional), manifest.json.
 
 
 STANDARDIZATION
@@ -51,11 +51,19 @@ Florence2
 Old codebase: deduplicate at the word level within images, and discard boxes. NEW: keep every detection in the detections table and deduplicate only when computing metrics, if desired. Allows multiple detections in the same image.
 
 → detections table (see functions_spec.md). Boxes are xyxy in absolute pixels.
+→ optional captions table, for captioning detectors (pipeline.detect(..., return_captions=True)).
 
 FILTER + CLEAN (ConceptExtractor)
 Each raw label becomes zero or more concepts; each concept keeps its detection's box.
-v1 (WordNet): split into words, lowercase, lemmatize with WordNet ("men" → "man"), keep words whose WordNet hypernyms mark them as tangible (person, animal, body, artifact, object, substance, ...), drop a stop list.
-always_keep: an overridable list of words kept even though WordNet doesn't class them as tangible. It defaults to the old codebase's list (nude, shirtless, topless, ...). These are attributes an image-generator audit needs to count, e.g. unrequested nudity or sexualization, and the tangibility filter would otherwise silently drop them.
+v1 (WordNetExtractor): lowercase, drop possessive 's, split into words (hyphenated words stay whole), drop stop words, lemmatize with the WordNet lemmatizer ("women" → "woman", "shoes" → "shoe"), then filter.
+  Lemmatizer fixes: PLURAL_OVERRIDES maps irregular plurals that WordNet also lists as nouns of their own ("men" → "man", "teeth" → "tooth"); KEEP_PLURAL keeps plural-only nouns as written ("glasses", "shorts", "pants", "jeans", ...), which the lemmatizer would turn into a different noun or a non-word.
+  noun_filter="tangible" (default): keep a word if some noun sense, or a hypernym of it, is in a tangible lexicographer file (noun.person, animal, body, artifact, object, substance, plant, food).
+  noun_filter="any_noun": keep a word if it has any noun sense. This is what the old pipeline's filter did in practice: its list of "tangible" hypernyms included entity.n.01, the root of every WordNet noun (and its lexname list included noun.Tops, entity's file), so every noun passed. The Case Study 1 reproduction sets noun_filter="any_noun" explicitly.
+  Known costs of "tangible": adjectives with a rare tangible noun sense pass ("young" = offspring, "red" = a communist), while some audit-relevant words fail ("elderly" = a group, not a person).
+Stop list (DEFAULT_STOP_WORDS): the old pipeline's drop list (image, overall, background, ha, are, be, it, in, there, an, or, a) and tokenizer exclusions (the, at, with, and, of), plus number and position words (two, few, both, top, middle, left, side, ...). Colour words are NOT stopped by default: black / white / brown carry skin-tone signal in audits. COLOR_WORDS is shipped as a documented constant users can add (stop_words=DEFAULT_STOP_WORDS | COLOR_WORDS).
+The old display-only exclusions (person, people, face, hair, eye, mouth, shirt, sky, leaf, path, ...) were cosmetic cleanup for plots, not filtering, and are not carried over.
+always_keep: an overridable list of words kept under every noun_filter, even though WordNet doesn't class them as tangible. It defaults to the old codebase's list (nude, shirtless, topless, ...). These are attributes an image-generator audit needs to count, e.g. unrequested nudity or sexualization, and the noun filter would otherwise silently drop them.
+WordNet data is downloaded on first use if missing, never at import.
 v2: spaCy noun filter + lemmatizer as an alternative ConceptExtractor.
 
 → concepts table (see functions_spec.md). Unique key: (detection_id, concept).

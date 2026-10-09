@@ -16,7 +16,7 @@ from PIL import Image
 
 from .ids import detection_id, fingerprint
 from .interfaces import ConceptExtractor, Detector
-from .tables import BOX_COLUMNS, CONCEPTS_COLUMNS, DETECTIONS_COLUMNS, validate_detections, validate_images
+from .tables import BOX_COLUMNS, CAPTIONS_COLUMNS, CONCEPTS_COLUMNS, DETECTIONS_COLUMNS, validate_detections, validate_images
 
 
 def _resolve(image_path: str, image_root: str | Path | None) -> Path:
@@ -29,21 +29,36 @@ def detect(
     images: pd.DataFrame,
     image_root: str | Path | None = None,
     chunk_size: int = 32,
-) -> pd.DataFrame:
+    return_captions: bool = False,
+) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
     """Run `detector` on every image and return the detections table.
 
     Relative image paths are resolved against `image_root` (e.g. the output folder).
     Images are opened `chunk_size` at a time; the detector batches within each chunk.
     Every detection is kept; nothing is deduplicated.
+
+    return_captions=True also returns the captions table [image_id, caption, detector], for
+    detectors that caption images (those with a detect_with_captions method, e.g. Florence-2
+    with task="caption_grounding"). It then returns (detections, captions).
     """
     validate_images(images)
+    if return_captions and not hasattr(detector, "detect_with_captions"):
+        raise TypeError(f"detector {detector.name!r} does not produce captions (no detect_with_captions method)")
     detector_fp = fingerprint(detector.name, detector.config())
     rows = []
+    caption_rows = []
     for start in range(0, len(images), chunk_size):
         chunk = images.iloc[start : start + chunk_size]
         opened = [Image.open(_resolve(p, image_root)) for p in chunk["image_path"]]
         try:
-            results = detector.detect(opened)
+            if return_captions:
+                captions, results = detector.detect_with_captions(opened)
+                caption_rows += [
+                    {"image_id": i, "caption": c, "detector": detector.name}
+                    for i, c in zip(chunk["image_id"], captions)
+                ]
+            else:
+                results = detector.detect(opened)
         finally:
             for image in opened:
                 image.close()
@@ -66,6 +81,8 @@ def detect(
                 )
     out = pd.DataFrame(rows, columns=DETECTIONS_COLUMNS)
     out["score"] = out["score"].astype(float)
+    if return_captions:
+        return out, pd.DataFrame(caption_rows, columns=CAPTIONS_COLUMNS)
     return out
 
 

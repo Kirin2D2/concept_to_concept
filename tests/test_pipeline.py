@@ -120,3 +120,22 @@ def test_extract_no_detections():
     empty = pd.DataFrame(columns=tables.DETECTIONS_COLUMNS)
     out = pipeline.extract(FakeExtractor(), empty)
     assert out.empty and list(out.columns) == tables.CONCEPTS_COLUMNS
+
+
+class FakeCaptioningDetector(FakeDetector):
+    def detect_with_captions(self, images):
+        return [f"an image {image.width} px wide" for image in images], self.detect(images)
+
+
+def test_detect_return_captions(image_dir, image_table):
+    detector = FakeCaptioningDetector({10: ["a"], 20: [], 30: ["c"]})
+    detections, captions = pipeline.detect(detector, image_table, image_root=image_dir, return_captions=True)
+    assert list(captions.columns) == tables.CAPTIONS_COLUMNS
+    assert captions["image_id"].tolist() == ["ia", "ib", "ic"]  # every image, even without detections
+    assert captions["caption"].tolist() == ["an image 10 px wide", "an image 20 px wide", "an image 30 px wide"]
+    assert detections["raw_label"].tolist() == ["a", "c"]
+
+
+def test_return_captions_needs_a_captioning_detector(image_dir, image_table):
+    with pytest.raises(TypeError, match="captions"):
+        pipeline.detect(FakeDetector({}), image_table, image_root=image_dir, return_captions=True)

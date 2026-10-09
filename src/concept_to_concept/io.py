@@ -2,7 +2,7 @@
 
 Output folder layout:
     images/{image_id}.png
-    images.csv, detections.csv, concepts.csv
+    images.csv, detections.csv, concepts.csv, captions.csv (optional)
     manifest.json
 """
 
@@ -20,6 +20,7 @@ TABLE_FILES = {
     "images": "images.csv",
     "detections": "detections.csv",
     "concepts": "concepts.csv",
+    "captions": "captions.csv",
 }
 MANIFEST_FILE = "manifest.json"
 
@@ -31,7 +32,7 @@ def _table_path(out_dir: str | Path, table: str) -> Path:
 
 
 def write_table(df: pd.DataFrame, out_dir: str | Path, table: str) -> Path:
-    """Write `df` as `table` ("images", "detections" or "concepts") into `out_dir`."""
+    """Write `df` as `table` ("images", "detections", "concepts" or "captions") into `out_dir`."""
     path = _table_path(out_dir, table)
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(path, index=False)
