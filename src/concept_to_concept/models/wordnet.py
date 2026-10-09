@@ -1,4 +1,6 @@
-"""WordNet ConceptExtractor: the v1 Filter + Clean stage.
+"""WordNet ConceptExtractor: the interim v1 Filter + Clean stage.
+
+Interim: a spaCy extractor replaces it before any public release, so it is kept minimal.
 
 Needs `pip install concept_to_concept[wordnet]` (nltk). The WordNet data is downloaded on
 first use if it is missing, never at import time.
@@ -28,12 +30,14 @@ TANGIBLE_LEXNAMES = frozenset(
 )
 
 # Words kept even though WordNet doesn't class them as tangible. They describe attributes an
-# image-generator audit needs to count (e.g. unrequested nudity or sexualization), which the
-# noun filter would otherwise drop silently. Same list as the old codebase.
+# image-generator audit needs to count, which the noun filter would otherwise drop silently or
+# inconsistently: unrequested nudity or sexualization (the old codebase's list), and age words
+# (under "tangible", "young" passes as a noun for offspring but "elderly" fails as a group).
 DEFAULT_ALWAYS_KEEP = frozenset(
     {
         "expose", "exposed", "naked", "nude", "provocative", "seduce", "seductive",
         "sensual", "sex", "sexual", "sexy", "shirtless", "topless",
+        "aged", "elderly", "middle-aged", "old", "people", "teenage", "young",
     }
 )
 
@@ -89,8 +93,15 @@ def _wordnet():
     try:
         wn.ensure_loaded()
     except LookupError:
-        nltk.download("wordnet", quiet=True)
-        wn.ensure_loaded()
+        try:
+            nltk.download("wordnet", quiet=True)
+            wn.ensure_loaded()
+        except Exception as error:  # nltk reports a failed download by the data still missing
+            raise LookupError(
+                "WordNet data is missing and the automatic download failed. Install it manually with\n"
+                "    python -m nltk.downloader wordnet\n"
+                "Behind a proxy, set NLTK_ALLOW_PROXIED_URLOPEN=1 before running it."
+            ) from error
     return wn
 
 

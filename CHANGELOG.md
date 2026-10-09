@@ -89,12 +89,19 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
 - Tests: 74.
   - The WordNet tests document the approved behaviour, including its costs. `young` and `red` pass `tangible` through rare noun senses; `running` passes only `any_noun`; colours are kept unless `COLOR_WORDS` is added.
 
+- Step 2 review:
+  - `WordNetExtractor` is marked interim in the code and spec. The spaCy extractor (step 5) replaces it before any public release, so it stays minimal.
+  - Added `young`, `old`, `elderly`, `middle-aged`, `aged`, `teenage` and `people` to `DEFAULT_ALWAYS_KEEP` as plain entries. This resolves the `young`-kept / `elderly`-dropped asymmetry below.
+  - A failed WordNet download now raises `LookupError`, giving the manual command (`python -m nltk.downloader wordnet`) and mentioning `NLTK_ALLOW_PROXIED_URLOPEN=1`.
+  - Tests: 76.
+  - Spec: added the build plan: 3 generator, 4 viz, 5 spaCy extractor (design first), 6 Case Study 1 reproduction with the spaCy extractor.
+
 #### WordNetExtractor on the reference labels
 
 Applied to all grounded labels of the 30 `experiments_full/` images:
 - `tangible` gives 36 concepts.
 - `any_noun` gives 40. Only `any_noun` keeps `clear`, `elderly`, `purple` and `smile`.
-- **Open issue:** under `tangible`, `young` is kept (10 images) but `elderly` is dropped (14 images). WordNet files "the elderly" as a group, not a person. In an age-variation audit, one end of the axis is therefore counted and the other silently disappears.
+- **Issue (resolved in the step 2 review by adding age words to `always_keep`):** under `tangible`, `young` was kept (10 images) but `elderly` dropped (14 images). WordNet files "the elderly" as a group, not a person. In an age-variation audit, one end of the axis is therefore counted and the other silently disappears.
 - Phrases split into parts until multi-word concepts arrive in v2: `tank` from "tank top", `range` from "mountain range".
 
 #### Florence-2 parity (`scripts/florence_parity.py`, not part of pytest)

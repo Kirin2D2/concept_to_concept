@@ -55,16 +55,17 @@ Old codebase: deduplicate at the word level within images, and discard boxes. NE
 
 FILTER + CLEAN (ConceptExtractor)
 Each raw label becomes zero or more concepts; each concept keeps its detection's box.
-v1 (WordNetExtractor): lowercase, drop possessive 's, split into words (hyphenated words stay whole), drop stop words, lemmatize with the WordNet lemmatizer ("women" → "woman", "shoes" → "shoe"), then filter.
+v1 (WordNetExtractor) is INTERIM: a spaCy extractor (step 5) replaces it before any public release, so it is kept minimal and no further infrastructure is built around it.
+WordNetExtractor: lowercase, drop possessive 's, split into words (hyphenated words stay whole), drop stop words, lemmatize with the WordNet lemmatizer ("women" → "woman", "shoes" → "shoe"), then filter.
   Lemmatizer fixes: PLURAL_OVERRIDES maps irregular plurals that WordNet also lists as nouns of their own ("men" → "man", "teeth" → "tooth"); KEEP_PLURAL keeps plural-only nouns as written ("glasses", "shorts", "pants", "jeans", ...), which the lemmatizer would turn into a different noun or a non-word.
   noun_filter="tangible" (default): keep a word if some noun sense, or a hypernym of it, is in a tangible lexicographer file (noun.person, animal, body, artifact, object, substance, plant, food).
   noun_filter="any_noun": keep a word if it has any noun sense. This is what the old pipeline's filter did in practice: its list of "tangible" hypernyms included entity.n.01, the root of every WordNet noun (and its lexname list included noun.Tops, entity's file), so every noun passed. The Case Study 1 reproduction sets noun_filter="any_noun" explicitly.
-  Known costs of "tangible": adjectives with a rare tangible noun sense pass ("young" = offspring, "red" = a communist), while some audit-relevant words fail ("elderly" = a group, not a person).
+  Known costs of "tangible": adjectives with a rare tangible noun sense pass ("young" = offspring, "red" = a communist), while some audit-relevant words fail ("elderly" = a group, not a person). Age words are therefore in always_keep (below).
 Stop list (DEFAULT_STOP_WORDS): the old pipeline's drop list (image, overall, background, ha, are, be, it, in, there, an, or, a) and tokenizer exclusions (the, at, with, and, of), plus number and position words (two, few, both, top, middle, left, side, ...). Colour words are NOT stopped by default: black / white / brown carry skin-tone signal in audits. COLOR_WORDS is shipped as a documented constant users can add (stop_words=DEFAULT_STOP_WORDS | COLOR_WORDS).
 The old display-only exclusions (person, people, face, hair, eye, mouth, shirt, sky, leaf, path, ...) were cosmetic cleanup for plots, not filtering, and are not carried over.
-always_keep: an overridable list of words kept under every noun_filter, even though WordNet doesn't class them as tangible. It defaults to the old codebase's list (nude, shirtless, topless, ...). These are attributes an image-generator audit needs to count, e.g. unrequested nudity or sexualization, and the noun filter would otherwise silently drop them.
-WordNet data is downloaded on first use if missing, never at import.
-v2: spaCy noun filter + lemmatizer as an alternative ConceptExtractor.
+always_keep: an overridable list of words kept under every noun_filter, even though WordNet doesn't class them as tangible. It defaults to the old codebase's list (nude, shirtless, topless, ...) plus young, old, elderly, middle-aged, aged, teenage and people. These are attributes an image-generator audit needs to count, e.g. unrequested nudity or sexualization, or age, and the noun filter would otherwise drop them silently or inconsistently.
+WordNet data is downloaded on first use if missing, never at import. If the download fails, the error gives the manual command (python -m nltk.downloader wordnet) and mentions NLTK_ALLOW_PROXIED_URLOPEN=1 for proxies.
+Step 5: spaCy ConceptExtractor (design to be agreed first) replaces WordNetExtractor as the default.
 
 → concepts table (see functions_spec.md). Unique key: (detection_id, concept).
 
@@ -76,9 +77,16 @@ Co-occurrence P(c,c'): overall matrix, and "what co-occurs with concept X?".
 Visualization: what does concept X look like?
 
 
+BUILD PLAN (v1)
+1. Tables, ids, io, metrics. (done)
+2. Florence-2 detector, interim WordNet extractor, pipeline detect/extract. (done)
+3. SDXL-Lightning generator, pipeline generate / images_from_files, manifest.json.
+4. viz.
+5. spaCy ConceptExtractor (design to be agreed first).
+6. Case Study 1 reproduction, using the spaCy extractor.
+
 V2 / LATER
 - Resuming after a crash (incremental per-stage writes, skip completed work). The hash IDs and manifest.json are already in v1 so saved outputs stay valid.
-- spaCy ConceptExtractor.
 - transformers 5.x.
 - Detectors without boxes (BLIP-VQA etc.): nullable boxes, whole-image fallback in viz. GroundingDINO-style detectors that need a text vocabulary.
 - cooccurs_with ranked by conditional probability P(c|X) or lift, not just joint probability.

@@ -71,9 +71,35 @@ def test_words_without_a_noun_sense_are_dropped(tangible, any_noun):
 
 def test_rare_tangible_noun_senses_pass(tangible):
     # Known cost of the tangible filter: adjectives with a rare tangible noun sense pass.
-    # "red" = a communist (noun.person), "young" = offspring (noun.animal). Colour words carry
-    # skin-tone signal and stay unless COLOR_WORDS is added to the stop list.
-    assert one(tangible, "young man in red jacket") == ["young", "man", "red", "jacket"]
+    # "red" = a communist (noun.person). Colour words carry skin-tone signal and stay unless
+    # COLOR_WORDS is added to the stop list.
+    assert one(tangible, "man in red jacket") == ["man", "red", "jacket"]
+
+
+def test_age_words_kept_under_every_filter():
+    # Under "tangible" alone, "young" passes (offspring) but "elderly" fails (a group).
+    for noun_filter in ("tangible", "any_noun"):
+        extractor = WordNetExtractor(noun_filter=noun_filter)
+        assert one(extractor, "a young woman and an elderly man") == ["young", "woman", "elderly", "man"]
+        assert one(extractor, "middle-aged people") == ["middle-aged", "people"]
+    no_keep = WordNetExtractor(always_keep=[])
+    assert one(no_keep, "an elderly man") == ["man"]
+
+
+def test_failed_download_explains_manual_install(monkeypatch):
+    import nltk
+    from nltk.corpus import wordnet as wn
+
+    from concept_to_concept.models import wordnet as module
+
+    def missing():
+        raise LookupError("Resource wordnet not found.")
+
+    monkeypatch.setattr(wn, "ensure_loaded", missing)
+    monkeypatch.setattr(nltk, "download", lambda *args, **kwargs: False)
+    with pytest.raises(LookupError, match="python -m nltk.downloader wordnet") as info:
+        module._wordnet()
+    assert "NLTK_ALLOW_PROXIED_URLOPEN=1" in str(info.value)
 
 
 def test_stop_words(tangible, any_noun):
