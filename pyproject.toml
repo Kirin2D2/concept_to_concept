@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 diffusers = ["torch", "diffusers", "transformers>=4.56,<5", "accelerate", "safetensors", "huggingface_hub"]
-florence = ["torch", "transformers>=4.56,<5", "timm", "einops"]
+florence = ["torch", "transformers>=4.56,<5"]
 wordnet = ["nltk"]
 all = ["concept_to_concept[diffusers,florence,wordnet]"]
 dev = ["pytest"]

@@ -61,6 +61,38 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
   - unambiguous ID encoding, and numpy integer inputs;
   - an empty co-occurrence matrix.
 
+### Build step 2 (in progress): interfaces, Florence-2 detector, detect/extract
+
+- `interfaces.py`: `Generator`, `Detector` and `ConceptExtractor` as runtime-checkable Protocols, plus the `RawDetection` dataclass (label, xyxy box, optional score). Every stage has `name`, `config()` (model and sampling settings, which feed the fingerprint) and `runtime_config()` (device, batch size; manifest only).
+- `models/florence2.py`: `Florence2Detector`, loaded natively with `Florence2ForConditionalGeneration` / `Florence2Processor` from `florence-community/Florence-2-large`, without `trust_remote_code`. The model loads on the first `detect()`.
+  - Default `task="caption_grounding"`: `<MORE_DETAILED_CAPTION>`, then `<CAPTION_TO_PHRASE_GROUNDING>` on that caption. `<OD>` and `<DENSE_REGION_CAPTION>` are available as single-pass tasks.
+  - Settings match the old pipeline: fp16 on CUDA (fp32 on CPU), `num_beams=3`, `do_sample=False`, `max_new_tokens=1024`. Scores are always `None`, because Florence-2 has none.
+  - `detect_with_captions()` also returns each image's caption, for the parity check.
+  - **Fix for a transformers bug:** native `Florence2PostProcessor.dequantize` (transformers 4.56–4.57) computes bin centres but then truncates them with `.int()`, so every coordinate moved down by up to 1 px. The detector replaces that method on its own post-processor instance with the original float32 behaviour. This made boxes bit-for-bit identical to the old model wherever the predicted bins agree. transformers itself isn't modified.
+- `pipeline.py`:
+  - `detect(detector, images, image_root=None, chunk_size=32)` builds the detections table with hash `detection_id`s. Every detection is kept, and relative paths are resolved against `image_root`.
+  - `extract(extractor, detections)` builds the concepts table. It calls the extractor once per distinct raw label, and each concept keeps its detection's box and score. A detection may yield zero or more concepts, and a concept repeated within one detection is kept once.
+- `[florence]` extra: dropped `timm` and `einops`. Native Florence-2 never imports them; checked with a model load.
+- Tests: 58 (plus the GPU parity script below). New tests use fake detectors and extractors for `detect`/`extract`, and check the float-coordinate fix and the `config()`/`runtime_config()` split.
+
+#### Florence-2 parity (`scripts/florence_parity.py`, not part of pytest)
+
+All 30 images in `experiments_full/` (old `microsoft/Florence-2-large` remote code; same GPU, fp16, `num_beams=3`) compared with native `florence-community/Florence-2-large` (transformers 4.57.6):
+
+| | Before the float fix | After the fix (SDPA, default) | After the fix, eager attention |
+|---|---|---|---|
+| Images fully matching | 4/5 (5 sampled) | **27/30** | 25/30 |
+| Captions identical | 5/5 | 29/30 | 29/30 |
+| Boxes bit-identical (IoU 1.0) | 0 | 14/27 matched images | 14 |
+
+- Where labels match, the lowest box IoU is 0.984. The remaining box differences are one-bin shifts.
+- The three mismatches under SDPA:
+  - `image_3`: an extra "The woman" box.
+  - `image_29`: one fewer "The trees" box.
+  - `image_6`: the caption diverges halfway through, changing the grounded phrases.
+- These are fp16 near-ties in beam search that flip with the attention kernel. Eager attention, which the old remote code used, changes *which* images differ but doesn't match the old outputs any better, so SDPA stays the default.
+- Exact equality isn't achievable across implementations. The native model reproduces the old one up to fp16 tie-breaking.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
