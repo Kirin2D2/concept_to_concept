@@ -17,6 +17,7 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
 - `min_count` filters on n(c) across all images (after the `prompts` restriction), never per prompt.
 - New common parameter `strict`: concept rows whose `image_id` isn't in `images` are dropped with a warning giving their count; `strict=True` raises instead.
 - Moved lemmatization into v1.
+- Moved resuming, box-less detectors, conditional and lift co-occurrence, synonyms and hierarchies, axis columns and parquet to the v2 list.
 - Default Detector is Florence-2 caption + grounding (`<MORE_DETAILED_CAPTION>` then `<CAPTION_TO_PHRASE_GROUNDING>`), loaded natively from `florence-community/Florence-2-large` without `trust_remote_code`. The old remote-code path fails from transformers 4.54 onward. Pinned `transformers>=4.56,<5`.
 - Default ConceptExtractor is WordNet (tangibility filter + lemmatizer). spaCy moved to v2. Added an overridable `always_keep` list, defaulting to the old NSFW word list, and documented why it exists.
 - Added hash-based IDs (`seed`, `image_id`, `detection_id`), a required `base_seed` and `manifest.json`. Fingerprints cover model and sampling settings only; runtime settings live only in the manifest.
@@ -24,11 +25,11 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
 
 ### Build step 1: package skeleton, tables, ids, io, metrics
 
-- `pyproject.toml`: hatchling, `src/` layout, Python >=3.10. Core depends on numpy, pandas, pillow and matplotlib. Extras: `[sdxl]`, `[florence]`, `[wordnet]`, `[all]`, `[dev]`. GPU tests are marked `gpu` and deselected by default.
+- `pyproject.toml`: hatchling, `src/` layout, Python >=3.10. Core depends on numpy, pandas, pillow and matplotlib. Extras: `[diffusers]` (named `[sdxl]` until the review fixes), `[florence]`, `[wordnet]`, `[all]`, `[dev]`. GPU tests are marked `gpu` and deselected by default.
 - `tables.py`: column lists for `images`, `detections` and `concepts`, and validators that check the columns and the unique key of each table.
 - `ids.py`: `fingerprint`, `derive_seed`, `generated_image_id`, `file_image_id`, `detection_id`, as in the spec.
 - `io.py`: `write_table` / `read_table` (CSV) and `write_manifest` / `read_manifest`.
-  - IDs are read as strings, because a hex ID like `1234e567` would otherwise be parsed as a float.
+  - IDs are read as strings, because a hex ID like `1234e567` would otherwise be parsed as a float. (Extended to all text columns in the review fixes.)
   - Only empty cells are read as missing. Otherwise pandas turns labels such as `nan` (a WordNet noun), `NA` or `null` into missing values.
 - `metrics.py`: the five spec functions.
   - Concepts whose `image_id` isn't in `images` are dropped, so M and n(c) always refer to the same images. This happens with a warning giving the count, or raises with `strict=True`. Rows removed only by the `prompts` restriction don't trigger it.
@@ -45,10 +46,24 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
   - cooccurrence diagonal = P(c);
   - `image_concept_pairs` frequencies summing to 1.
 
+### Build step 1: review fixes
+
+- `io.read_table` reads every text column as `str`: `image_id`, `detection_id`, `image_path`, `prompt`, `raw_label`, `concept`, `detector`. Under pandas 2.x, all-digit columns were parsed as int64, so concepts such as `"2"` broke `concept_examples` and numeric prompts broke `prompts=[...]`. `tables.ID_COLUMNS` became `tables.TEXT_COLUMNS`.
+- `metrics`: `prompts` given as a single `str` raises `TypeError`. Before, `list("a cat")` silently matched nothing.
+- `metrics`: for `denominator="image_concept_pairs"`, the denominator is computed before `min_count`, in both `concept_frequency` and `concept_frequency_by_prompt`. `min_count` now only hides rows under either denominator, and the spec says so.
+- `ids`: inputs are hashed as a JSON list instead of `"|"`-joined strings, so a prompt containing `"|"` can't make two inputs collide. `fingerprint` is now `json.dumps([name, config], sort_keys=True, separators=(",", ":"))`. This last change wasn't in the review; I made it for the same reason. Integer inputs are cast with `int()`, so numpy integers hash the same as Python ints. The spec formulas are updated.
+- Renamed the extra `[sdxl]` to `[diffusers]`.
+- `cooccurrence_matrix` on empty concepts, or with nothing passing `min_count`, returns a 0×0 DataFrame (tested, and added to the spec).
+- Tests: 49. They pass under pandas 3.0.6 (project `.venv`) and pandas 2.3.3 (a throwaway venv). New tests cover:
+  - all-digit concepts and prompts surviving a CSV round trip and working in `concept_examples`, `cooccurs_with` and `prompts=[...]`;
+  - `prompts="a"` raising `TypeError` in all five functions;
+  - `min_count` not changing frequencies under either denominator, overall and per prompt;
+  - unambiguous ID encoding, and numpy integer inputs;
+  - an empty co-occurrence matrix.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
 - `.venv`: bootstrapped pip with `ensurepip`, upgraded transformers 4.49.0 → 4.57.6, installed pytest, and installed this package in editable mode.
 - `.venv`: uninstalled the old wheel `concept_association_tool` 0.0.42. It installed its own `concept_to_concept/` into site-packages, which shadowed the editable install, and its import downloaded WordNet.
 - Deleted `_pending_deletion/` except `experiments_full/`, which is kept as the Florence-2 parity reference and for the Case Study 1 reproduction.
-- Moved resuming, box-less detectors, conditional and lift co-occurrence, synonyms and hierarchies, axis columns and parquet to the v2 list.

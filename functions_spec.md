@@ -28,13 +28,16 @@ never a single bbox column.
               There is no prompt column; join to images on image_id.
 
 IDS
-  All hashes are sha256 hex digests of the UTF-8 string shown; "[:16]" keeps the first 16 hex chars.
-  fingerprint(stage) = name + canonical JSON of stage.config() (model and sampling settings only;
-                       runtime settings such as device, batch size and paths are excluded).
-  seed       = int(sha256(f"{base_seed}|{prompt}|{k}"), 16) mod 2**32, for k in 0..n_per_prompt-1
-  image_id   = sha256(f"{generator_fingerprint}|{prompt}|{seed}")[:16]   (generated images)
-             = sha256(file bytes)[:16]                                     (images_from_files)
-  detection_id = sha256(f"{image_id}|{detector_fingerprint}|{index}")[:16]
+  Inputs are hashed as a JSON list (Python json.dumps with default settings, UTF-8), so no
+  prompt text can make two different inputs encode the same way. All hashes are sha256 hex
+  digests; "[:16]" keeps the first 16 hex chars.
+  fingerprint(stage) = json.dumps([name, stage.config()], sort_keys=True, separators=(",", ":"))
+                       config() holds model and sampling settings only; runtime settings such as
+                       device, batch size and paths are excluded.
+  seed       = int(sha256(json.dumps([base_seed, prompt, k])), 16) mod 2**32, for k in 0..n_per_prompt-1
+  image_id   = sha256(json.dumps([generator_fingerprint, prompt, seed]))[:16]   (generated images)
+             = sha256(file bytes)[:16]                                           (images_from_files)
+  detection_id = sha256(json.dumps([image_id, detector_fingerprint, index]))[:16]
                where index is the detection's position in the detector's output for that image.
 
 Notation (the paper uses N = number of prompts and K = images per prompt; this spec avoids N):
@@ -49,9 +52,12 @@ Notation (the paper uses N = number of prompts and K = images per prompt; this s
   If the same prompt string appears more than once, its images are pooled.
 
 Common optional params:
-  prompts: list[str] | None = None   restrict to images from these prompts (exact match)
+  prompts: list[str] | None = None   restrict to images from these prompts (exact match).
+                                     A single str raises TypeError.
   min_count: int = 1                 drop concepts with n(c) < min_count. n(c) is counted across all
                                      images (after the prompts restriction), never per prompt.
+                                     min_count only hides rows: both denominators are computed
+                                     before it is applied.
   top_k: int | None = None           keep only the top k rows
   strict: bool = False               concept rows whose image_id is not in `images` are dropped with a
                                      warning giving their count; strict=True raises ValueError instead.
@@ -62,7 +68,8 @@ Common optional params:
        frequency = n(c) / M
    denominator="image_concept_pairs" (variant, not in the paper):
        frequency = n(c) / sum over c' of n(c')
-       i.e. the share of distinct (image, concept) pairs, not of raw box rows.
+       i.e. the share of distinct (image, concept) pairs, not of raw box rows. The sum runs over
+       all concepts, including those later hidden by min_count.
    Note: with "images", frequencies can sum to more than 1. With unequal K_t, n(c)/M weights
    prompts by their image count. That is intended (the paper's empirical estimator); do not
    replace it with an average over prompts.
@@ -73,7 +80,7 @@ Common optional params:
    denominator="images" (default, empirical P(c|t) from paper Eq. 3):
        frequency = n_t(c) / K_t
    denominator="image_concept_pairs":
-       frequency = n_t(c) / sum over c' of n_t(c')
+       frequency = n_t(c) / sum over c' of n_t(c'), summed before min_count is applied.
    A prompt whose images have no concepts at all gets one placeholder row:
    concept=<NA>, count=0, n_images=K_t, frequency=0.0 (under either denominator).
    min_count filters on n(c) across all images, not per prompt. A prompt whose concepts are all
@@ -81,7 +88,7 @@ Common optional params:
 
 3. cooccurrence_matrix(concepts, images, ...) -> square DataFrame indexed by concept
    C[c, c'] = P(c, c') = n(c, c') / M   (paper Eq. 5)
-   Symmetric. Diagonal C[c, c] = P(c).
+   Symmetric. Diagonal C[c, c] = P(c). No concepts (or none passing min_count) → 0×0 DataFrame.
    min_count is applied BEFORE building the matrix. The matrix is dense (vocabulary² cells),
    so raw detector vocabularies of thousands of labels need min_count or prompts to keep it small.
 

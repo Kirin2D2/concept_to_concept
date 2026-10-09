@@ -13,9 +13,9 @@ IMAGES_COLUMNS = ["image_id", "image_path", "prompt", "width", "height", "seed"]
 DETECTIONS_COLUMNS = ["detection_id", "image_id", "raw_label", *BOX_COLUMNS, "score", "detector"]
 CONCEPTS_COLUMNS = ["image_id", "detection_id", "concept", *BOX_COLUMNS, "score"]
 
-# Columns that hold IDs. They must be read as strings: a hex ID such as "1234e567" would
-# otherwise be parsed as a float.
-ID_COLUMNS = ["image_id", "detection_id"]
+# Columns that hold text. They must be read as strings: a hex ID such as "1234e567" would
+# otherwise be parsed as a float, and all-digit concepts or prompts ("2", "1984") as integers.
+TEXT_COLUMNS = ["image_id", "detection_id", "image_path", "prompt", "raw_label", "concept", "detector"]
 
 
 def _check(df: pd.DataFrame, columns: list[str], key: list[str], table: str) -> None:

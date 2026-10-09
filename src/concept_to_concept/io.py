@@ -14,7 +14,7 @@ from typing import Any
 
 import pandas as pd
 
-from .tables import ID_COLUMNS
+from .tables import TEXT_COLUMNS
 
 TABLE_FILES = {
     "images": "images.csv",
@@ -39,14 +39,14 @@ def write_table(df: pd.DataFrame, out_dir: str | Path, table: str) -> Path:
 
 
 def read_table(out_dir: str | Path, table: str) -> pd.DataFrame:
-    """Read `table` from `out_dir`, keeping IDs as strings and seed as a nullable integer.
+    """Read `table` from `out_dir`, keeping text columns as strings and seed as a nullable integer.
 
     Only empty cells are read as missing, so labels such as "nan", "NA" or "null" (e.g. the
     concept "nan", a grandmother) stay strings.
     """
     path = _table_path(out_dir, table)
     header = pd.read_csv(path, nrows=0).columns
-    dtype: dict[str, Any] = {c: "string" for c in ID_COLUMNS if c in header}
+    dtype: dict[str, Any] = {c: str for c in TEXT_COLUMNS if c in header}
     if "seed" in header:
         dtype["seed"] = "Int64"
     return pd.read_csv(path, dtype=dtype, keep_default_na=False, na_values=[""])

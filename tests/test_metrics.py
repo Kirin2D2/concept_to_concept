@@ -27,6 +27,23 @@ class TestConceptFrequency:
         assert as_dict(out, "concept", "count") == {"man": 2, "dog": 1}
         assert as_dict(out, "concept", "frequency") == pytest.approx({"man": 1.0, "dog": 0.5})
 
+    def test_prompts_must_not_be_a_string(self, concepts, images):
+        for fn in (metrics.concept_frequency, metrics.concept_frequency_by_prompt, metrics.cooccurrence_matrix):
+            with pytest.raises(TypeError, match="single string"):
+                fn(concepts, images, prompts="a")
+        with pytest.raises(TypeError):
+            metrics.cooccurs_with(concepts, images, "man", prompts="a")
+        with pytest.raises(TypeError):
+            metrics.concept_examples(concepts, images, "man", prompts="a")
+
+    @pytest.mark.parametrize("denominator, expected", [
+        ("images", {"man": 3 / 5, "dog": 2 / 5}),
+        ("image_concept_pairs", {"man": 3 / 6, "dog": 2 / 6}),  # tree still in the denominator
+    ])
+    def test_min_count_only_hides_rows(self, concepts, images, denominator, expected):
+        out = metrics.concept_frequency(concepts, images, denominator=denominator, min_count=2)
+        assert as_dict(out, "concept", "frequency") == pytest.approx(expected)
+
     def test_min_count_and_top_k(self, concepts, images):
         assert list(metrics.concept_frequency(concepts, images, min_count=2)["concept"]) == ["man", "dog"]
         assert list(metrics.concept_frequency(concepts, images, top_k=1)["concept"]) == ["man"]
@@ -99,6 +116,13 @@ class TestConceptFrequencyByPrompt:
         out = metrics.concept_frequency_by_prompt(concepts, images, top_k=1)
         assert out.groupby("prompt").size().to_dict() == {"a": 1, "b": 1, "c": 1}
 
+    def test_min_count_only_hides_rows_image_concept_pairs(self, concepts, images):
+        # Prompt b: dog, tree, man, 1 image each. min_count=2 hides tree, but tree stays
+        # in b's denominator, so dog and man keep 1/3 rather than becoming 1/2.
+        out = metrics.concept_frequency_by_prompt(concepts, images, denominator="image_concept_pairs", min_count=2)
+        b = out[out["prompt"] == "b"]
+        assert as_dict(b, "concept", "frequency") == pytest.approx({"dog": 1 / 3, "man": 1 / 3})
+
     def test_min_count_uses_counts_across_all_images(self, concepts, images):
         # n(dog) = 2 overall (i1, i3), though only 1 within each prompt.
         out = metrics.concept_frequency_by_prompt(concepts, images, min_count=2)
@@ -136,6 +160,12 @@ class TestCooccurrence:
     def test_min_count_and_top_k(self, concepts, images):
         assert list(metrics.cooccurrence_matrix(concepts, images, min_count=2).index) == ["man", "dog"]
         assert list(metrics.cooccurrence_matrix(concepts, images, top_k=1).index) == ["man"]
+
+    def test_empty_concepts_give_empty_matrix(self, concepts, images):
+        m = metrics.cooccurrence_matrix(concepts.iloc[0:0], images)
+        assert m.shape == (0, 0)
+        m = metrics.cooccurrence_matrix(concepts, images, min_count=99)
+        assert m.shape == (0, 0)
 
     def test_cooccurs_with_matches_matrix_row(self, concepts, images):
         row = metrics.cooccurs_with(concepts, images, "man")

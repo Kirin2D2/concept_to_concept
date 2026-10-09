@@ -34,6 +34,8 @@ def _restrict(
     Concept rows whose image_id is not in `images` are dropped with a warning, or raise
     ValueError if `strict`.
     """
+    if isinstance(prompts, str):
+        raise TypeError(f"prompts must be a list of prompt strings, not a single string: {prompts!r}")
     orphans = int((~concepts["image_id"].isin(images["image_id"])).sum())
     if orphans:
         message = f"{orphans} concept rows have an image_id that is not in images"
@@ -82,15 +84,18 @@ def concept_frequency(
     """Unconditional concept distribution P(c).
 
     denominator="images" (default, paper Eq. 4): frequency = n(c) / M.
-    denominator="image_concept_pairs": frequency = n(c) / sum over c' of n(c').
+    denominator="image_concept_pairs": frequency = n(c) / sum over c' of n(c'),
+    summed over all concepts before min_count is applied.
 
     Returns columns [concept, count, frequency], highest frequency first.
     """
     _check_denominator(denominator)
     concepts, images = _restrict(concepts, images, prompts, strict)
-    counts = _concept_counts(_image_concept_pairs(concepts), min_count)
+    counts = _image_concept_pairs(concepts)["concept"].value_counts()
 
+    # Both denominators are fixed before min_count, so min_count only hides rows.
     total = len(images) if denominator == "images" else counts.sum()
+    counts = counts[counts >= min_count]
     out = pd.DataFrame({"concept": counts.index, "count": counts.to_numpy()})
     out["frequency"] = out["count"] / total if total else 0.0
     out = _sort_by_frequency(out)
@@ -109,7 +114,8 @@ def concept_frequency_by_prompt(
     """Concept distribution conditional on prompt, P(c|t).
 
     denominator="images" (default, paper Eq. 3): frequency = n_t(c) / K_t.
-    denominator="image_concept_pairs": frequency = n_t(c) / sum over c' of n_t(c').
+    denominator="image_concept_pairs": frequency = n_t(c) / sum over c' of n_t(c'),
+    summed over all concepts before min_count is applied.
 
     Returns columns [prompt, concept, count, n_images, frequency], sorted by prompt, then
     highest frequency first. top_k applies within each prompt.
@@ -122,18 +128,17 @@ def concept_frequency_by_prompt(
     _check_denominator(denominator)
     concepts, images = _restrict(concepts, images, prompts, strict)
     pairs = _image_concept_pairs(concepts).merge(images[["image_id", "prompt"]], on="image_id")
-    has_concepts = set(pairs["prompt"])
-    keep = _concept_counts(pairs, min_count).index
-    pairs = pairs[pairs["concept"].isin(keep)]
-
     out = pairs.groupby(["prompt", "concept"]).size().rename("count").reset_index()
     n_images = images.groupby("prompt").size().rename("n_images")
     out = out.merge(n_images, left_on="prompt", right_index=True)
 
+    # Both denominators are fixed before min_count, so min_count only hides rows.
     if denominator == "images":
         out["frequency"] = out["count"] / out["n_images"]
     else:
         out["frequency"] = out["count"] / out.groupby("prompt")["count"].transform("sum")
+    has_concepts = set(out["prompt"])
+    out = out[out["concept"].isin(_concept_counts(pairs, min_count).index)]
 
     empty = n_images[~n_images.index.isin(has_concepts)]
     if len(empty):

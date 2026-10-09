@@ -16,10 +16,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-sdxl = ["torch", "diffusers", "transformers>=4.56,<5", "accelerate", "safetensors", "huggingface_hub"]
+diffusers = ["torch", "diffusers", "transformers>=4.56,<5", "accelerate", "safetensors", "huggingface_hub"]
 florence = ["torch", "transformers>=4.56,<5", "timm", "einops"]
 wordnet = ["nltk"]
-all = ["concept_to_concept[sdxl,florence,wordnet]"]
+all = ["concept_to_concept[diffusers,florence,wordnet]"]
 dev = ["pytest"]
 
 [tool.hatch.build.targets.wheel]

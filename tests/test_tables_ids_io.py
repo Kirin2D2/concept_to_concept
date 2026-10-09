@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from concept_to_concept import ids, io, tables
+from concept_to_concept import ids, io, metrics, tables
 
 
 class TestValidation:
@@ -39,6 +39,17 @@ class TestIds:
         assert ids.generated_image_id(g1, "a cat", 1) != ids.generated_image_id(g2, "a cat", 1)
         assert len(ids.generated_image_id(g1, "a cat", 1)) == 16
 
+    def test_encoding_is_unambiguous(self):
+        # With "|"-joined strings these pairs would hash identically.
+        assert ids.generated_image_id("g", "a|b", 1) != ids.generated_image_id("g|a", "b", 1)
+        assert ids.detection_id("i|g", "x", 0) != ids.detection_id("i", "g|x", 0)
+        assert ids.derive_seed(1, "2|3", 4) != ids.derive_seed(1, "2", 3)
+        assert ids.fingerprint("a|{}", {}) != ids.fingerprint("a", {})
+
+    def test_numpy_ints_accepted(self):
+        import numpy as np
+        assert ids.derive_seed(np.int64(42), "a cat", np.int64(0)) == ids.derive_seed(42, "a cat", 0)
+
     def test_file_image_id(self):
         assert ids.file_image_id(b"abc") == ids.file_image_id(b"abc") != ids.file_image_id(b"abd")
 
@@ -58,6 +69,26 @@ class TestIo:
         back = io.read_table(tmp_path, "concepts")
         assert back["concept"].tolist() == concepts["concept"].tolist()
         assert back["score"].isna().all()
+
+    def test_all_digit_concepts_stay_strings(self, tmp_path, concepts, images):
+        concepts = concepts.assign(concept=concepts["concept"].map({"man": "2", "dog": "3", "tree": "007"}))
+        io.write_table(concepts, tmp_path, "concepts")
+        io.write_table(images, tmp_path, "images")
+        back_concepts = io.read_table(tmp_path, "concepts")
+        back_images = io.read_table(tmp_path, "images")
+        assert back_concepts["concept"].tolist() == concepts["concept"].tolist()
+        out = metrics.concept_examples(back_concepts, back_images, "2", prompts=["a"])
+        assert set(out["image_id"]) == {"i1", "i2"}
+        assert metrics.cooccurs_with(back_concepts, back_images, "2").to_dict() == pytest.approx({"3": 0.4, "007": 0.2})
+
+    def test_all_digit_prompts_stay_strings(self, tmp_path, concepts, images):
+        images = images.assign(prompt=images["prompt"].map({"a": "1", "b": "2", "c": "03"}))
+        io.write_table(images, tmp_path, "images")
+        back = io.read_table(tmp_path, "images")
+        assert back["prompt"].tolist() == images["prompt"].tolist()
+        out = metrics.concept_frequency(concepts, back, prompts=["1"])
+        assert dict(zip(out["concept"], out["count"])) == {"man": 2, "dog": 1}
+        assert len(metrics.concept_frequency_by_prompt(concepts, back, prompts=["03"])) == 1
 
     def test_unknown_table(self, tmp_path):
         with pytest.raises(ValueError):
