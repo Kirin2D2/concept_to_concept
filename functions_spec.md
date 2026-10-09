@@ -14,6 +14,9 @@ never a single bbox column.
   images:     one row per image
               [image_id, image_path, prompt, width, height, seed (nullable)]
               Extra columns are allowed and passed through unchanged (reserved for v2 axes of variation).
+              image_path: relative to the output folder for images the package wrote
+              (images/{image_id}.png); absolute for existing files given to images_from_files
+              (they are not copied). detect() resolves relative paths against image_root.
 
   detections: one row per raw detector output (Detect & Localize stage)
               [detection_id, image_id, raw_label, x1, y1, x2, y2, score (nullable), detector]

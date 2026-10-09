@@ -1,27 +1,242 @@
 """Run the model-backed stages and turn their outputs into tables.
 
-    detect(detector, images)       → detections table
-    extract(extractor, detections) → concepts table
+    generate(generator, prompts, n_per_prompt, base_seed, out_dir) → images table
+    images_from_files(df, out_dir, prompt_col=, image_col=)        → images table
+    detect(detector, images)                                       → detections table
+    extract(extractor, detections)                                 → concepts table
 
 Each stage takes and returns DataFrames (see functions_spec.md, TABLES), so any stage can be
-run on its own or with a different model.
+run on its own or with a different model. generate and images_from_files write the images,
+images.csv and manifest.json into out_dir; record_stage adds a detector or extractor to the
+manifest.
 """
 
 from __future__ import annotations
 
+import platform
+import warnings
+from collections.abc import Sequence
+from datetime import datetime, timezone
+from importlib import metadata
+from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 from PIL import Image
 
-from .ids import detection_id, fingerprint
-from .interfaces import ConceptExtractor, Detector
-from .tables import BOX_COLUMNS, CAPTIONS_COLUMNS, CONCEPTS_COLUMNS, DETECTIONS_COLUMNS, validate_detections, validate_images
+from . import __version__
+from . import io as tables_io
+from .ids import derive_seed, detection_id, file_image_id, fingerprint, generated_image_id
+from .interfaces import ConceptExtractor, Detector, Generator
+from .tables import (
+    BOX_COLUMNS,
+    CAPTIONS_COLUMNS,
+    CONCEPTS_COLUMNS,
+    DETECTIONS_COLUMNS,
+    IMAGES_COLUMNS,
+    validate_detections,
+    validate_images,
+)
+
+IMAGE_DIR = "images"
+_LIBRARIES = ("numpy", "pandas", "pillow", "torch", "diffusers", "transformers", "nltk", "spacy")
 
 
 def _resolve(image_path: str, image_root: str | Path | None) -> Path:
     path = Path(image_path)
     return path if image_root is None or path.is_absolute() else Path(image_root) / path
+
+
+def _library_versions() -> dict[str, str]:
+    versions = {"python": platform.python_version(), "concept_to_concept": __version__}
+    for name in _LIBRARIES:
+        try:
+            versions[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            pass
+    return versions
+
+
+def _stage_record(stage: Generator | Detector | ConceptExtractor) -> dict[str, Any]:
+    return {
+        "name": stage.name,
+        "config": stage.config(),
+        "runtime_config": stage.runtime_config(),
+        "fingerprint": fingerprint(stage.name, stage.config()),
+    }
+
+
+def _new_manifest(**fields: Any) -> dict[str, Any]:
+    return {
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "versions": _library_versions(),
+        **fields,
+    }
+
+
+def record_stage(out_dir: str | Path, role: str, stage: Detector | ConceptExtractor) -> dict[str, Any]:
+    """Add `stage` to manifest.json in `out_dir` under `role` (e.g. "detector", "extractor").
+
+    Stores its name, config, runtime_config and fingerprint. Returns the updated manifest.
+    """
+    manifest = tables_io.read_manifest(out_dir)
+    manifest[role] = _stage_record(stage)
+    tables_io.write_manifest(manifest, out_dir)
+    return manifest
+
+
+def _unique_prompts(prompts: Sequence[str]) -> list[str]:
+    if isinstance(prompts, str):
+        raise TypeError(f"prompts must be a list of prompt strings, not a single string: {prompts!r}")
+    unique = list(dict.fromkeys(prompts))
+    if len(unique) < len(prompts):
+        warnings.warn(
+            f"dropped {len(prompts) - len(unique)} duplicate prompts; repeat images per prompt "
+            "with n_per_prompt instead",
+            stacklevel=3,
+        )
+    return unique
+
+
+def generate(
+    generator: Generator,
+    prompts: Sequence[str],
+    n_per_prompt: int,
+    base_seed: int,
+    out_dir: str | Path,
+) -> pd.DataFrame:
+    """Generate n_per_prompt images for each prompt and return the images table.
+
+    The k-th image of a prompt uses seed derive_seed(base_seed, prompt, k), and its ID depends
+    only on the generator's fingerprint, the prompt and the seed (see functions_spec.md, IDS).
+    Duplicate prompts are dropped with a warning.
+
+    Writes out_dir/images/{image_id}.png, images.csv and manifest.json. image_path is relative
+    to out_dir.
+    """
+    prompts = _unique_prompts(prompts)
+    if n_per_prompt < 1:
+        raise ValueError(f"n_per_prompt must be at least 1, got {n_per_prompt}")
+    out_dir = Path(out_dir)
+    (out_dir / IMAGE_DIR).mkdir(parents=True, exist_ok=True)
+    generator_fp = fingerprint(generator.name, generator.config())
+
+    rows = []
+    for prompt in prompts:
+        seeds = [derive_seed(base_seed, prompt, k) for k in range(n_per_prompt)]
+        images = generator.generate(prompt, seeds)
+        if len(images) != len(seeds):
+            raise ValueError(f"generator returned {len(images)} images for {len(seeds)} seeds")
+        for seed, image in zip(seeds, images):
+            image_id = generated_image_id(generator_fp, prompt, seed)
+            image_path = f"{IMAGE_DIR}/{image_id}.png"
+            image.save(out_dir / image_path)
+            rows.append(
+                {
+                    "image_id": image_id,
+                    "image_path": image_path,
+                    "prompt": prompt,
+                    "width": image.width,
+                    "height": image.height,
+                    "seed": seed,
+                }
+            )
+
+    out = pd.DataFrame(rows, columns=IMAGES_COLUMNS)
+    out["seed"] = out["seed"].astype("Int64")
+    tables_io.write_table(out, out_dir, "images")
+    tables_io.write_manifest(
+        _new_manifest(
+            source="generated",
+            generator=_stage_record(generator),
+            base_seed=int(base_seed),
+            n_per_prompt=int(n_per_prompt),
+            prompts=prompts,
+        ),
+        out_dir,
+    )
+    return out
+
+
+def _image_bytes(value: Any) -> tuple[bytes, str | None]:
+    """Content bytes of an image value, and its absolute file path if it is one."""
+    if isinstance(value, (str, Path)):
+        path = Path(value).resolve()
+        return path.read_bytes(), str(path)
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value), None
+    if isinstance(value, Image.Image):
+        buffer = BytesIO()
+        value.save(buffer, format="PNG")
+        return buffer.getvalue(), None
+    raise TypeError(f"image values must be a path, bytes or a PIL image, got {type(value).__name__}")
+
+
+def images_from_files(
+    df: pd.DataFrame,
+    out_dir: str | Path,
+    prompt_col: str = "prompt",
+    image_col: str = "image",
+) -> pd.DataFrame:
+    """Build the images table from existing images and their prompts.
+
+    `image_col` may hold file paths, bytes or PIL images. image_id is the hash of the content
+    bytes (the file's bytes; for a PIL image, its PNG encoding). Paths are stored as absolute
+    paths and the files are not copied. Bytes and PIL images are written to
+    out_dir/images/{image_id}.png (bytes in another format are re-encoded as PNG) and stored
+    relative to out_dir.
+
+    Rows whose content duplicates an earlier row are dropped with a warning. Repeated prompts
+    are kept: a dataset may have several images per prompt. Other columns of `df` pass through.
+    seed is missing. Writes images.csv and manifest.json into out_dir.
+    """
+    for col in (prompt_col, image_col):
+        if col not in df.columns:
+            raise ValueError(f"df has no column {col!r}")
+    if df[prompt_col].isna().any():
+        raise ValueError(f"{int(df[prompt_col].isna().sum())} rows have no prompt")
+    out_dir = Path(out_dir)
+    extra_cols = [c for c in df.columns if c not in (prompt_col, image_col, *IMAGES_COLUMNS)]
+
+    rows = []
+    seen: set[str] = set()
+    duplicates = 0
+    for record in df.to_dict("records"):
+        data, path = _image_bytes(record[image_col])
+        image_id = file_image_id(data)
+        if image_id in seen:
+            duplicates += 1
+            continue
+        seen.add(image_id)
+        with Image.open(BytesIO(data)) as image:
+            width, height = image.size
+            if path is None:
+                path = f"{IMAGE_DIR}/{image_id}.png"
+                (out_dir / IMAGE_DIR).mkdir(parents=True, exist_ok=True)
+                if image.format == "PNG":
+                    (out_dir / path).write_bytes(data)
+                else:
+                    image.save(out_dir / path, format="PNG")
+        rows.append(
+            {
+                "image_id": image_id,
+                "image_path": path,
+                "prompt": record[prompt_col],
+                "width": width,
+                "height": height,
+                "seed": pd.NA,
+                **{c: record[c] for c in extra_cols},
+            }
+        )
+    if duplicates:
+        warnings.warn(f"dropped {duplicates} images whose content duplicates an earlier image", stacklevel=2)
+
+    out = pd.DataFrame(rows, columns=[*IMAGES_COLUMNS, *extra_cols])
+    out["seed"] = out["seed"].astype("Int64")
+    tables_io.write_table(out, out_dir, "images")
+    tables_io.write_manifest(_new_manifest(source="files", n_images=len(out), duplicates_dropped=duplicates), out_dir)
+    return out
 
 
 def detect(

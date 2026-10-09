@@ -26,16 +26,19 @@ Inference time
 Generate with generator G
 Require list of prompts, number of images per prompt (n_per_prompt) and base_seed.
 Record the seed of every generated image.
+v1 Generator: SDXLLightningGenerator. Paper Table 3 specifies ByteDance/SDXL-Lightning 4-step, 4 inference steps, guidance 0; the rest follows the old codebase and the model card: base stabilityai/stable-diffusion-xl-base-1.0 (fp16 variant) with its UNet replaced by sdxl_lightning_4step_unet.safetensors, EulerDiscreteScheduler(timestep_spacing="trailing"), fp16, 1024x1024.
+One torch.Generator per image, seeded with its derived seed (a list of generators when batching), so the initial noise of an image never depends on its batch. The generator device (cuda vs cpu) changes the noise for a seed, so it is fingerprinted; the execution device, batch_size and CPU offloading are runtime settings.
+Batch size can still shift pixels slightly (fp16 batched kernels; measured mean |diff| 0.3-0.8, PSNR 39-48 dB, visually identical), consistent with fingerprints identifying the requested sample, not exact bytes. batch_size=1 (default) reproduces the old pipeline's images bit for bit.
 Duplicate prompts are dropped from the prompt list with a warning. Repeated images per prompt come only from n_per_prompt.
 
 Dataset
 Require {image, prompt} pairs. seed may be missing.
-images_from_files takes a DataFrame with prompt_col= and image_col=. The image column may hold a path, bytes or a PIL image; bytes and PIL images are written to images/{image_id}.png. Duplicate files (same content hash) are dropped with a warning.
+images_from_files takes a DataFrame with prompt_col= and image_col=. The image column may hold a path, bytes or a PIL image; bytes and PIL images are written to images/{image_id}.png (bytes in another format are re-encoded as PNG), paths are stored as absolute paths and not copied. image_id is the hash of the content bytes (for a PIL image, its PNG encoding). Duplicate files (same content hash) are dropped with a warning. Repeated prompts are kept: the duplicate-prompt rule applies only to generate's prompt list, since a dataset may have several images per prompt. Other DataFrame columns pass through.
 
 IDs AND MANIFEST (see functions_spec.md for the formulas)
 IDs are hashes of their inputs, so they don't change when prompts are reordered or added, and don't collide across runs or generators.
 A fingerprint identifies the requested sample, not the exact output bytes. config() returns only settings that define the model and sampling (model ID, revision, dtype, steps, guidance, scheduler, resolution, Florence task). Runtime settings (device, batch size, paths) are excluded, so IDs stay stable across machines and batch sizes.
-manifest.json in the output folder stores the full configuration of every stage, including runtime settings, plus package and library versions, base_seed, n_per_prompt and the prompts.
+manifest.json in the output folder: created_at, package and library versions, source ("generated" or "files"), and for each stage its name, config, runtime_config and fingerprint. generate writes the generator plus base_seed, n_per_prompt and the prompts; images_from_files writes the image count and duplicates dropped; pipeline.record_stage(out_dir, "detector" | "extractor", stage) adds the later stages.
 When resuming arrives (v2): fingerprint mismatch → error unless force=True; runtime-only mismatch → warning.
 
 Output folder: images/{image_id}.png, images.csv, detections.csv, concepts.csv, captions.csv (optional), manifest.json.
@@ -80,7 +83,7 @@ Visualization: what does concept X look like?
 BUILD PLAN (v1)
 1. Tables, ids, io, metrics. (done)
 2. Florence-2 detector, interim WordNet extractor, pipeline detect/extract. (done)
-3. SDXL-Lightning generator, pipeline generate / images_from_files, manifest.json.
+3. SDXL-Lightning generator, pipeline generate / images_from_files, manifest.json. (done)
 4. viz.
 5. spaCy ConceptExtractor (design to be agreed first).
 6. Case Study 1 reproduction, using the spaCy extractor.

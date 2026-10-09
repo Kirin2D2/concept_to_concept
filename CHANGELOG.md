@@ -122,6 +122,43 @@ All 30 images in `experiments_full/` (old `microsoft/Florence-2-large` remote co
 - These are fp16 near-ties in beam search that flip with the attention kernel. Eager attention, which the old remote code used, changes *which* images differ but doesn't match the old outputs any better, so SDPA stays the default.
 - Exact equality isn't achievable across implementations. The native model reproduces the old one up to fp16 tie-breaking.
 
+### Build step 3: SDXL-Lightning generator, generate, images_from_files, manifest
+
+- `models/sdxl_lightning.py`: `SDXLLightningGenerator`.
+  - **Model:** SDXL base (`stabilityai/stable-diffusion-xl-base-1.0`, fp16 variant) with its UNet replaced by `ByteDance/SDXL-Lightning` `sdxl_lightning_4step_unet.safetensors`.
+  - **Sampling:** `EulerDiscreteScheduler(timestep_spacing="trailing")`, 4 steps, guidance 0, 1024×1024, fp16 on CUDA (fp32 on CPU).
+  - **Seeding:** one `torch.Generator` per image, seeded with its seed. Batches pass a list of generators.
+  - **`config()`:** base model ID, revision and variant; UNet repo, filename and revision; steps; guidance; scheduler class and settings; height and width; dtype; and the **generator device**. The generator device is included because CUDA and CPU generators draw different noise for the same seed.
+  - **`runtime_config()`:** execution device, `batch_size` and `cpu_offload`.
+  - The pipeline loads on the first `generate()`. It uses the HF cache, with no `cache_dir`.
+- `pipeline.generate(generator, prompts, n_per_prompt, base_seed, out_dir)`:
+  - Derives seeds and image IDs as in the spec, and drops duplicate prompts with a warning.
+  - `prompts` given as a `str` raises `TypeError`.
+  - Writes `images/{image_id}.png` (paths relative to `out_dir`), `images.csv` and `manifest.json`.
+- `pipeline.images_from_files(df, out_dir, prompt_col="prompt", image_col="image")`:
+  - Values may be paths, bytes or PIL images, and `image_id` is the content hash.
+  - Paths are stored as absolute paths and the files aren't copied. Bytes and PIL images are written as PNG; bytes in another format are re-encoded.
+  - Duplicate content is dropped with a warning. **Repeated prompts are kept**, because the duplicate-prompt rule is for `generate`'s prompt list and a dataset may have several images per prompt.
+  - Extra columns pass through. Writes `images.csv` and `manifest.json`.
+- `pipeline.record_stage(out_dir, role, stage)` adds a detector or extractor (name, config, runtime_config, fingerprint) to `manifest.json`.
+- **Manifest contents:** `created_at`; versions of python, the package, numpy, pandas, pillow, torch, diffusers, transformers, nltk and spacy (where installed); `source`; and the stage records. `generate` adds `base_seed`, `n_per_prompt` and `prompts`.
+- Spec: the image_path conventions are in `functions_spec.md`; the generator, `images_from_files` and the manifest are in `project_overview.md`.
+- Tests: 90. A fake generator covers:
+  - the images table and files;
+  - IDs that stay the same when prompts are reordered or added;
+  - IDs that depend on `config` but not on `runtime_config`;
+  - duplicate prompts, bad arguments, manifest contents and `record_stage`;
+  - `images_from_files` with paths, JPEG bytes and PIL images, duplicates, repeated prompts and extra columns;
+  - the SDXL config/runtime split, without loading the model.
+
+#### SDXL-Lightning checks (`scripts/sdxl_parity.py` and a smoke run; GPU, not part of pytest)
+
+- **Parity:** 5 images from `experiments_full/` were regenerated from their recorded prompts and seeds. **All 5 are pixel-for-pixel identical to the old pipeline's images** (100% identical pixels, PSNR ∞).
+- **Speed:** about 1.5 s per image after warm-up, with 19 s to load the pipeline. CLEANUP F1 recorded about 11 s per image for the old pipeline on the same GPU, so that slowdown doesn't occur here. Its cause wasn't investigated.
+- **Batching:** the initial latents are bit-identical across batch sizes. The final pixels still shift slightly between `batch_size=1` and `3`: mean |diff| 0.3–0.8, PSNR 39–48 dB, visually identical. That comes from fp16 batched kernels. Each batch size is deterministic. This matches the rule that fingerprints identify the requested sample, not exact bytes. `batch_size=1`, the default, reproduces the old images bit for bit.
+- **End to end:** generate (2 prompts × 2 images) → detect (Florence-2, with captions) → extract (WordNet) → CSV round trip → metrics took 23 s and produced 39 detections and 43 concepts. The manifest held all three stages.
+- diffusers logs harmless warnings ("modules ... should be kept in float32: []", `upcast_vae` deprecation) from inside its SDXL pipeline.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
