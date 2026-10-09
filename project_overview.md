@@ -33,7 +33,7 @@ Duplicate prompts are dropped from the prompt list with a warning. Repeated imag
 
 Dataset
 Require {image, prompt} pairs. seed may be missing.
-images_from_files takes a DataFrame with prompt_col= and image_col=. The image column may hold a path, bytes or a PIL image; bytes and PIL images are written to images/{image_id}.png (bytes in another format are re-encoded as PNG), paths are stored as absolute paths and not copied. image_id is the hash of the content bytes (for a PIL image, its PNG encoding). Duplicate files (same content hash) are dropped with a warning. Repeated prompts are kept: the duplicate-prompt rule applies only to generate's prompt list, since a dataset may have several images per prompt. Other DataFrame columns pass through.
+images_from_files takes a DataFrame with prompt_col= and image_col=. The image column may hold a path, bytes or a PIL image; bytes and PIL images are written to images/{image_id}.png (bytes in another format are re-encoded as PNG), paths are stored as absolute paths and not copied. image_id is the hash of the content bytes (for a PIL image, its PNG encoding). Duplicate files (same content hash) are dropped with a warning. Repeated prompts are kept: the duplicate-prompt rule applies only to generate's prompt list, since a dataset may have several images per prompt. A seed column, if present, becomes images.seed. Other DataFrame columns pass through.
 
 IDs AND MANIFEST (see functions_spec.md for the formulas)
 IDs are hashes of their inputs, so they don't change when prompts are reordered or added, and don't collide across runs or generators.
@@ -42,6 +42,7 @@ manifest.json in the output folder: created_at, package and library versions, so
 When resuming arrives (v2): fingerprint mismatch → error unless force=True; runtime-only mismatch → warning.
 
 Output folder: images/{image_id}.png, images.csv, detections.csv, concepts.csv, captions.csv (optional), manifest.json.
+generate and images_from_files refuse an out_dir that already holds images.csv or manifest.json (no resume in v1) unless overwrite=True, which replaces both but leaves existing image files in place.
 
 
 STANDARDIZATION

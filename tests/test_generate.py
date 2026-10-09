@@ -73,6 +73,20 @@ class TestGenerate:
         with pytest.raises(ValueError, match="n_per_prompt"):
             pipeline.generate(FakeGenerator(), ["a cat"], 0, 7, tmp_path)
 
+    def test_refuses_to_overwrite_an_earlier_run(self, tmp_path):
+        first = pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
+        with pytest.raises(FileExistsError, match="overwrite=True"):
+            pipeline.generate(FakeGenerator(), ["a dog"], 1, 7, tmp_path)
+        assert io.read_table(tmp_path, "images")["image_id"].tolist() == first["image_id"].tolist()
+        second = pipeline.generate(FakeGenerator(), ["a dog"], 1, 7, tmp_path, overwrite=True)
+        assert io.read_table(tmp_path, "images")["image_id"].tolist() == second["image_id"].tolist()
+        assert io.read_manifest(tmp_path)["prompts"] == ["a dog"]
+
+    def test_manifest_alone_also_blocks(self, tmp_path):
+        io.write_manifest({"source": "files"}, tmp_path)
+        with pytest.raises(FileExistsError, match="manifest.json"):
+            pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
+
     def test_manifest(self, tmp_path):
         pipeline.generate(FakeGenerator(), ["a cat", "a dog"], 2, 7, tmp_path)
         manifest = io.read_manifest(tmp_path)
@@ -138,10 +152,26 @@ class TestImagesFromFiles:
         data = png_bytes((1, 2, 3))
         path = tmp_path / "same.png"
         path.write_bytes(data)
-        df = pd.DataFrame({"text": ["p1", "p2", "p3"], "file": [data, str(path), png_bytes((9, 9, 9))]})
-        with pytest.warns(UserWarning, match="dropped 1 images"):
+        df = pd.DataFrame({"text": ["p1", "p2", "p3", "p1"], "file": [data, str(path), png_bytes((9, 9, 9)), data]})
+        with pytest.warns(UserWarning, match=r"dropped 2 images .*\(1 of them with a different prompt"):
             out = pipeline.images_from_files(df, tmp_path / "run", prompt_col="text", image_col="file")
         assert out["prompt"].tolist() == ["p1", "p3"]
+
+    def test_seed_column_is_carried(self, tmp_path):
+        df = pd.DataFrame({"prompt": ["p", "p"], "image": [png_bytes((1, 1, 1)), png_bytes((2, 2, 2))],
+                           "seed": [2**40 + 1, None]})
+        out = pipeline.images_from_files(df, tmp_path)
+        assert str(out["seed"].dtype) == "Int64"
+        assert out["seed"].iloc[0] == 2**40 + 1 and pd.isna(out["seed"].iloc[1])
+        assert "seed" not in out.columns[len(tables.IMAGES_COLUMNS):]  # not duplicated as an extra column
+
+    def test_refuses_to_overwrite_an_earlier_run(self, tmp_path):
+        df = pd.DataFrame({"prompt": ["p"], "image": [png_bytes((1, 2, 3))]})
+        pipeline.images_from_files(df, tmp_path)
+        with pytest.raises(FileExistsError, match="images.csv"):
+            pipeline.images_from_files(df, tmp_path)
+        pipeline.images_from_files(df.assign(prompt="q"), tmp_path, overwrite=True)
+        assert io.read_table(tmp_path, "images")["prompt"].tolist() == ["q"]
 
     def test_ids_are_content_hashes(self, tmp_path):
         df = pd.DataFrame({"prompt": ["p"], "image": [png_bytes((1, 2, 3))]})

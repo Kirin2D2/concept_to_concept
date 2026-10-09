@@ -19,8 +19,10 @@ from PIL import Image
 class SDXLLightningGenerator:
     """Generate images with SDXL-Lightning.
 
-    Each image gets its own torch.Generator seeded with its seed, so an image depends only on
-    its prompt and seed, never on which batch it was generated in.
+    Each image gets its own torch.Generator seeded with its seed, so its initial noise is
+    batch-independent. The final pixels can still differ slightly with batch_size (fp16 batched
+    kernels; visually identical). batch_size=1 (the default) reproduces the old pipeline's
+    images exactly.
 
     generator_device is the device the initial noise is drawn on. It changes the noise for a
     given seed (CUDA and CPU generators differ), so it is part of config() and the fingerprint.

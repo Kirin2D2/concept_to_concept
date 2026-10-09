@@ -86,6 +86,20 @@ def record_stage(out_dir: str | Path, role: str, stage: Detector | ConceptExtrac
     return manifest
 
 
+def _check_out_dir(out_dir: Path, overwrite: bool) -> None:
+    """Refuse to start a run over an earlier one (v1 has no resume).
+
+    With overwrite=True, images.csv and manifest.json are replaced. Image files already in
+    out_dir/images are not deleted; images.csv lists only this run's images.
+    """
+    existing = [name for name in (tables_io.TABLE_FILES["images"], tables_io.MANIFEST_FILE) if (out_dir / name).exists()]
+    if existing and not overwrite:
+        raise FileExistsError(
+            f"{out_dir} already holds {' and '.join(existing)} from an earlier run; "
+            "use a new out_dir or pass overwrite=True"
+        )
+
+
 def _unique_prompts(prompts: Sequence[str]) -> list[str]:
     if isinstance(prompts, str):
         raise TypeError(f"prompts must be a list of prompt strings, not a single string: {prompts!r}")
@@ -105,6 +119,7 @@ def generate(
     n_per_prompt: int,
     base_seed: int,
     out_dir: str | Path,
+    overwrite: bool = False,
 ) -> pd.DataFrame:
     """Generate n_per_prompt images for each prompt and return the images table.
 
@@ -113,12 +128,14 @@ def generate(
     Duplicate prompts are dropped with a warning.
 
     Writes out_dir/images/{image_id}.png, images.csv and manifest.json. image_path is relative
-    to out_dir.
+    to out_dir. Raises FileExistsError if out_dir already holds images.csv or manifest.json,
+    unless overwrite=True (see _check_out_dir).
     """
     prompts = _unique_prompts(prompts)
     if n_per_prompt < 1:
         raise ValueError(f"n_per_prompt must be at least 1, got {n_per_prompt}")
     out_dir = Path(out_dir)
+    _check_out_dir(out_dir, overwrite)
     (out_dir / IMAGE_DIR).mkdir(parents=True, exist_ok=True)
     generator_fp = fingerprint(generator.name, generator.config())
 
@@ -178,18 +195,24 @@ def images_from_files(
     out_dir: str | Path,
     prompt_col: str = "prompt",
     image_col: str = "image",
+    overwrite: bool = False,
 ) -> pd.DataFrame:
     """Build the images table from existing images and their prompts.
 
     `image_col` may hold file paths, bytes or PIL images. image_id is the hash of the content
-    bytes (the file's bytes; for a PIL image, its PNG encoding). Paths are stored as absolute
-    paths and the files are not copied. Bytes and PIL images are written to
-    out_dir/images/{image_id}.png (bytes in another format are re-encoded as PNG) and stored
-    relative to out_dir.
+    bytes: the file's bytes for paths and bytes. For a PIL image it is the hash of a PNG
+    re-encoding made here, so it can change with the Pillow version and differs from the ID of
+    the same picture given as a file. Paths are stored as absolute paths and the files are not
+    copied. Bytes and PIL images are written to out_dir/images/{image_id}.png (bytes in another
+    format are re-encoded as PNG) and stored relative to out_dir.
 
-    Rows whose content duplicates an earlier row are dropped with a warning. Repeated prompts
-    are kept: a dataset may have several images per prompt. Other columns of `df` pass through.
-    seed is missing. Writes images.csv and manifest.json into out_dir.
+    Rows whose content duplicates an earlier row are dropped with a warning, which also counts
+    dropped rows whose prompt differs from the kept row's. Repeated prompts are kept: a dataset
+    may have several images per prompt. If df has a seed column it becomes images.seed (Int64);
+    otherwise seed is missing. Other columns of `df` pass through.
+
+    Writes images.csv and manifest.json into out_dir. Raises FileExistsError if out_dir already
+    holds either, unless overwrite=True.
     """
     for col in (prompt_col, image_col):
         if col not in df.columns:
@@ -197,18 +220,22 @@ def images_from_files(
     if df[prompt_col].isna().any():
         raise ValueError(f"{int(df[prompt_col].isna().sum())} rows have no prompt")
     out_dir = Path(out_dir)
+    _check_out_dir(out_dir, overwrite)
     extra_cols = [c for c in df.columns if c not in (prompt_col, image_col, *IMAGES_COLUMNS)]
+    has_seed = "seed" in df.columns and "seed" not in (prompt_col, image_col)
 
     rows = []
-    seen: set[str] = set()
+    kept_prompt: dict[str, Any] = {}
     duplicates = 0
+    different_prompt = 0
     for record in df.to_dict("records"):
         data, path = _image_bytes(record[image_col])
         image_id = file_image_id(data)
-        if image_id in seen:
+        if image_id in kept_prompt:
             duplicates += 1
+            different_prompt += record[prompt_col] != kept_prompt[image_id]
             continue
-        seen.add(image_id)
+        kept_prompt[image_id] = record[prompt_col]
         with Image.open(BytesIO(data)) as image:
             width, height = image.size
             if path is None:
@@ -225,15 +252,20 @@ def images_from_files(
                 "prompt": record[prompt_col],
                 "width": width,
                 "height": height,
-                "seed": pd.NA,
+                "seed": record["seed"] if has_seed else pd.NA,
                 **{c: record[c] for c in extra_cols},
             }
         )
     if duplicates:
-        warnings.warn(f"dropped {duplicates} images whose content duplicates an earlier image", stacklevel=2)
+        warnings.warn(
+            f"dropped {duplicates} images whose content duplicates an earlier image "
+            f"({different_prompt} of them with a different prompt from the kept image)",
+            stacklevel=2,
+        )
 
     out = pd.DataFrame(rows, columns=[*IMAGES_COLUMNS, *extra_cols])
-    out["seed"] = out["seed"].astype("Int64")
+    # Element-wise, so large integer seeds don't pass through float64.
+    out["seed"] = pd.array([pd.NA if pd.isna(s) else s for s in out["seed"]], dtype="Int64")
     tables_io.write_table(out, out_dir, "images")
     tables_io.write_manifest(_new_manifest(source="files", n_images=len(out), duplicates_dropped=duplicates), out_dir)
     return out

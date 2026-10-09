@@ -151,6 +151,13 @@ All 30 images in `experiments_full/` (old `microsoft/Florence-2-large` remote co
   - `images_from_files` with paths, JPEG bytes and PIL images, duplicates, repeated prompts and extra columns;
   - the SDXL config/runtime split, without loading the model.
 
+- Step 3 review:
+  - `generate` and `images_from_files` raise `FileExistsError` if `out_dir` already holds `images.csv` or `manifest.json`, unless `overwrite=True`. Before, a second run silently replaced the table and manifest while the old PNGs stayed. With `overwrite=True`, existing image files are not deleted, and `images.csv` lists only the new run.
+  - `SDXLLightningGenerator` docstring: the initial noise is batch-independent, but the final pixels can differ slightly with `batch_size` (fp16 batched kernels). `batch_size=1` reproduces the old pipeline exactly.
+  - `images_from_files` carries a `seed` column into `images.seed` (Int64). It converts element by element, so large integer seeds don't pass through float64. Without the column, seed stays missing.
+  - The duplicate-content warning now says how many dropped rows had a different prompt from the kept row. The docstring notes that IDs for PIL-image input hash a PNG re-encoding, which can change with the Pillow version and differs from the same picture given as a file.
+  - Tests: 94 (pandas 3.0.6). The non-model tests also pass on pandas 2.3.3.
+
 #### SDXL-Lightning checks (`scripts/sdxl_parity.py` and a smoke run; GPU, not part of pytest)
 
 - **Parity:** 5 images from `experiments_full/` were regenerated from their recorded prompts and seeds. **All 5 are pixel-for-pixel identical to the old pipeline's images** (100% identical pixels, PSNR ∞).
