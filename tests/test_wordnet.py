@@ -104,7 +104,17 @@ def test_failed_download_explains_manual_install(monkeypatch):
 
 def test_stop_words(tangible, any_noun):
     for extractor in (tangible, any_noun):
-        assert one(extractor, "two women at the top of the image") == ["woman"]
+        assert one(extractor, "two women at the left side of the image") == ["woman"]
+        # "top" is not a stop word (it is also a garment), so a positional "top" passes through:
+        # a known cost of the interim extractor.
+        assert one(extractor, "two women at the top of the image") == ["woman", "top"]
+
+
+def test_top_is_a_garment(tangible, any_noun):
+    for extractor in (tangible, any_noun):
+        assert "top" in one(extractor, "tank top")
+        assert "top" in one(extractor, "crop top")
+        assert one(extractor, "crop top") != ["crop"]
 
 
 def test_colours_kept_by_default_and_stoppable(any_noun):

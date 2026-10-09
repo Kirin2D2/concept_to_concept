@@ -178,6 +178,17 @@ All 30 images in `experiments_full/` (old `microsoft/Florence-2-large` remote co
 - Tests: 102. The viz tests cover crop sizes (rounding and clamping), crop contents, box mode grouping and box counts, captions and title, missing boxes, absolute paths, no pyplot registration, and bad arguments.
 - Visual check: crop and box figures for `woman` from the step 3 smoke run (SDXL-Lightning + Florence-2) look right.
 
+### Case Study 1 QA baseline and demo notebook
+
+- **QA baseline:** `scripts/qa/` (from branch `qa/cs1-wordnet`, fast-forwarded into `main`) holds the Case Study 1 run scripts and `cs1_report.md`. The report covers 900 images (9 prompts × 100), Florence-2 and WordNet, with `any_noun` and `tangible` side by side. Its verdicts: claim 1 (woman ~ jogging) matches, claim 2 (man ~ running, "about 80%") partly matches at 0.67, claim 3 (boy ~ sprinting) matches, and claim 4 (attire) matches. The package code it tested is tagged **`v0.1.0-wordnet`** (`171890f`).
+- **`"top"` removed from `DEFAULT_STOP_WORDS`** (`models/wordnet.py`). As a position word it also removed the garment, so "tank top" became `tank` and "crop top" became `crop` (52 `tank` rows in the QA run). In the QA run's detections, 54 of the 55 labels containing "top" were clothing, 1 was a bare "top", and none was positional. A positional "top" ("top of the image") now passes through as a concept, which is a known cost of the interim extractor. "tank top" still yields `tank` alongside `top`, since labels are split into words.
+  - Tests: `test_stop_words` now checks position words with "at the left side of the image" and asserts the new "top of the image" → `["woman", "top"]` behaviour. The new `test_top_is_a_garment` checks that "tank top" and "crop top" yield `top` under both filters. Tests: 103.
+- **Docs (`project_overview.md`) now agree on the Case Study 1 extractor:** the WordNet baseline (`v0.1.0-wordnet`, QA report) used `noun_filter="any_noun"`, and the final reproduction (build step 6) uses spaCy. Line 16 no longer says "spaCy is v2": WordNet is interim, and spaCy replaces it in build step 5. The stop-list paragraph explains why "top" is not stopped.
+- **`examples/demo.ipynb`:** a walk-through of the pipeline for the paper's author, committed executed with outputs, and reading the 900-image QA run from `RUN_DIR`. It has nine sections: overview and manifest, `generate` and `images_from_files`, detect, extract (both filters), P(c) with both denominators and `min_count`, P(c | prompt) with pooling and the placeholder row, co-occurrence, `plot_concept` crop and box modes, and Case Study 1 against the paper.
+  - The GPU cells (generate with 2 prompts × 4 images; Florence-2 on 3 images) are guarded by `RUN_GPU = False`. Their committed outputs come from one real run with `RUN_GPU=True`.
+  - The old pipeline's 30 images are read from `OLD_IMAGES_DIR`. That section is skipped if the folder is missing.
+  - No run data is in the repo, figures are embedded at low dpi, and displayed paths are shortened.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.

@@ -52,9 +52,11 @@ DEFAULT_STOP_WORDS = frozenset(
         # numbers and quantities
         "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
         "both", "few", "many", "several",
-        # positions
+        # positions. "top" is left out: it is also a garment ("tank top", "crop top"), and
+        # stopping it turned those into "tank" and "crop". A positional "top" ("top of the
+        # image") now passes through; a known cost of this interim extractor.
         "area", "bottom", "center", "centre", "foreground", "front", "left", "middle",
-        "right", "side", "top",
+        "right", "side",
     }
 )
 
