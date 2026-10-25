@@ -1,3 +1,4 @@
+import logging
 import warnings
 from io import BytesIO
 
@@ -99,6 +100,20 @@ class TestGenerate:
         assert "fake-generator" in manifest["generator"]["fingerprint"]
         assert {"python", "concept_to_concept", "pandas", "numpy"} <= set(manifest["versions"])
         assert "created_at" in manifest
+
+    def test_progress_is_logged_per_prompt(self, tmp_path, caplog):
+        # Quiet by default: the package adds no handler and sets no level.
+        package_logger = logging.getLogger("concept_to_concept")
+        assert not package_logger.handlers and package_logger.level == logging.NOTSET
+        caplog.set_level(logging.INFO, logger="concept_to_concept")
+        pipeline.generate(FakeGenerator(), ["a cat", "a dog", "a bird"], 2, 7, tmp_path)
+        records = [r for r in caplog.records if r.name == "concept_to_concept"]
+        assert [r.getMessage() for r in records] == [
+            "generate: prompt 1/3 done, 2/6 images",
+            "generate: prompt 2/3 done, 4/6 images",
+            "generate: prompt 3/3 done, 6/6 images",
+        ]
+        assert all(r.levelno == logging.INFO for r in records)
 
     def test_record_stage(self, tmp_path):
         pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)

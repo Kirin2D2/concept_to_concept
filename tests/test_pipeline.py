@@ -1,3 +1,5 @@
+import logging
+
 import pandas as pd
 import pytest
 from PIL import Image
@@ -82,6 +84,13 @@ def test_detect(image_dir, image_table):
     assert out["detector"].unique().tolist() == ["fake-detector"]
     assert out["score"].isna().all()
     assert detector.calls == 2  # chunks of 2 images
+
+
+def test_detect_logs_progress_per_chunk(image_dir, image_table, caplog):
+    caplog.set_level(logging.INFO, logger="concept_to_concept")
+    pipeline.detect(FakeDetector({10: [], 20: [], 30: []}), image_table, image_root=image_dir, chunk_size=2)
+    messages = [r.getMessage() for r in caplog.records if r.name == "concept_to_concept"]
+    assert messages == ["detect: 2/3 images", "detect: 3/3 images"]
 
 
 def test_detection_ids_are_deterministic(image_dir, image_table):

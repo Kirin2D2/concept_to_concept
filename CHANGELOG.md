@@ -278,6 +278,12 @@ Branch `feat/v0.2-viz` off `origin/main` (`2f1bda9`, PR #1 merged).
   - no pyplot registration.
 - Visual check: a 20-concept single panel and a six-prompt `by="prompt"` grid with CS3-style prompts look right.
 
+### v0.2 step 3a: QA fixes
+
+Branch `feat/v0.2-qa-fixes` off `origin/main` (`185049f`, PR #2 merged). One commit per fix.
+
+- **#4, progress half (cs1_report.md §6):** `pipeline.generate` and `pipeline.detect` log progress to the logger `"concept_to_concept"` at INFO level: `generate: prompt 3/18 done, 150/900 images` after each prompt, and `detect: 64/900 images` after each chunk. The package adds no handler and sets no level, so this is quiet unless the user enables logging (e.g. `logging.basicConfig(level=logging.INFO)`); the `pipeline` module docstring says so. Resume and per-chunk writes stay v2. Tests: 134 → 136 (messages and level for both stages, and no handler or level set on the logger).
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.

@@ -9,10 +9,14 @@ Each stage takes and returns DataFrames (see functions_spec.md, TABLES), so any 
 run on its own or with a different model. generate and images_from_files write the images,
 images.csv and manifest.json into out_dir; record_stage adds a detector or extractor to the
 manifest.
+
+generate and detect report progress through the logger "concept_to_concept" at INFO level,
+so they are quiet unless logging is enabled, e.g. logging.basicConfig(level=logging.INFO).
 """
 
 from __future__ import annotations
 
+import logging
 import platform
 import warnings
 from collections.abc import Sequence
@@ -40,6 +44,7 @@ from .tables import (
 )
 
 IMAGE_DIR = "images"
+logger = logging.getLogger("concept_to_concept")
 _LIBRARIES = ("numpy", "pandas", "pillow", "torch", "diffusers", "transformers", "nltk", "spacy")
 
 
@@ -135,7 +140,7 @@ def generate(
     generator_fp = fingerprint(generator.name, generator.config())
 
     rows = []
-    for prompt in prompts:
+    for done, prompt in enumerate(prompts, start=1):
         seeds = [derive_seed(base_seed, prompt, k) for k in range(n_per_prompt)]
         images = generator.generate(prompt, seeds)
         if len(images) != len(seeds):
@@ -154,6 +159,10 @@ def generate(
                     "seed": seed,
                 }
             )
+        logger.info(
+            "generate: prompt %d/%d done, %d/%d images",
+            done, len(prompts), len(rows), len(prompts) * n_per_prompt,
+        )
 
     out = pd.DataFrame(rows, columns=IMAGES_COLUMNS)
     out["seed"] = out["seed"].astype("Int64")
@@ -321,6 +330,7 @@ def detect(
                         "detector": detector.name,
                     }
                 )
+        logger.info("detect: %d/%d images", start + len(chunk), len(images))
     out = pd.DataFrame(rows, columns=DETECTIONS_COLUMNS)
     out["score"] = out["score"].astype(float)
     if return_captions:
