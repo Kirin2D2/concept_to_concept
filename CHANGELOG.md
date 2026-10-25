@@ -278,6 +278,40 @@ Branch `feat/v0.2-viz` off `origin/main` (`2f1bda9`, PR #1 merged).
   - no pyplot registration.
 - Visual check: a 20-concept single panel and a six-prompt `by="prompt"` grid with CS3-style prompts look right.
 
+### v0.2 step 3a: QA fixes
+
+Branch `feat/v0.2-qa-fixes` off `origin/main` (`185049f`, PR #2 merged). One commit per fix.
+
+- **#4, progress half (cs1_report.md §6):** `pipeline.generate` and `pipeline.detect` log progress to the logger `"concept_to_concept"` at INFO level: `generate: prompt 3/18 done, 150/900 images` after each prompt, and `detect: 64/900 images` after each chunk. The package adds no handler and sets no level, so this is quiet unless the user enables logging (e.g. `logging.basicConfig(level=logging.INFO)`); the `pipeline` module docstring says so. Resume and per-chunk writes stay v2. Tests: 134 → 136 (messages and level for both stages, and no handler or level set on the logger).
+- **#5, diffusers float32 warning:** new shared helper `models/_diffusers.py`, `show_float32_warning_once()`. It adds a `logging.Filter` to diffusers' `diffusers.models.modeling_utils` logger that lets each distinct "There are modules in … should be kept in float32" message through once per process and passes every other record unchanged. The message names the model class, so a CS1-style run now prints two lines (the UNet cast at load, the first VAE cast) instead of 1,801. Calling it again adds no second filter.
+  - In diffusers 0.39, `ModelMixin.to()` warns on every dtype cast, even with an empty module list. The SDXL pipeline casts its VAE up and back for each image, hence two per image.
+  - `SDXLLightningGenerator._load` calls it before its first cast. `DiffusersGenerator` (step 4) will too.
+  - Tests: 136 → 138 (`tests/test_diffusers.py`): repeated, interleaved and unrelated messages through the filter, and four casts of a tiny real `AutoencoderKL` built from its config (no download) giving one warning. The same four casts give four warnings without the helper.
+- **#6, Florence-2 `use_fast`:** new `Florence2Detector` parameter `use_fast: bool = False` (after `max_new_tokens`), passed to `Florence2Processor.from_pretrained` and included in `config()`. **This changes `Florence2Detector`'s fingerprint, so `detection_id`s from v0.2 onward differ from v0.1.0 runs, even though detections are the same.**
+  - Checked first in the installed transformers 4.57.6: `Florence2Processor` passes `use_fast` through to `AutoImageProcessor`. Unset (v0.1.0) and `False` both load `CLIPImageProcessor`, and `True` loads `CLIPImageProcessorFast`. Only the unset call prints transformers' "`use_fast` is unset" warning. So `False` keeps v0.1.0's processor and silences that warning.
+  - Tests: 138 → 140. `use_fast` is `False` in `config()` and changes the fingerprint. `_load`, with fake transformers classes, passes `use_fast` to the processor.
+  - Test note: the test resolves `transformers.Florence2Processor` before monkeypatching. transformers' first lookup of a lazy name replaces `sys.modules["transformers"]`, and `monkeypatch.setattr` does that lookup itself, so without this the patch went to a module object `_load` no longer imports from.
+- **#7, code and time per stage in `manifest.json`:**
+  - Every stage record (`generator`, and each `record_stage` role) now also has `recorded_at` (ISO 8601 UTC, seconds), `git_commit` and `git_dirty`.
+  - The top level gets `git_commit` and `git_dirty` next to `created_at`, so `images_from_files` manifests, which have no stage record, are covered too.
+  - The generator's `recorded_at` is the same timestamp as `created_at`. `record_stage` stamps the time it is called and leaves earlier stages untouched. None of these fields enter a fingerprint.
+  - `pipeline._git_state()` runs git in the folder of the imported package, not the current directory, and is computed on each call, since stages can run at different commits.
+  - Both fields are null unless the package's `__init__.py` is tracked in that checkout (`git ls-files --error-unmatch`). This covers a pip install, even a non-editable one into a `.venv` inside some other repo, which would otherwise report that repo's commit. They are also null when git is missing or fails.
+  - `git_dirty` counts changes to tracked files only (`--untracked-files=no`), so untracked outputs and notebooks don't mark a run dirty.
+  - Tests: 140 → 146 (`TestManifestProvenance` in `test_generate.py`):
+    - the real checkout's commit and dirty state in the top level and in both stage records;
+    - `recorded_at` per stage (UTC, whole seconds, equal to `created_at` for the generator, unchanged by a later `record_stage`);
+    - fingerprints unchanged;
+    - top-level fields for `images_from_files`;
+    - a throwaway repo, isolated from the user's git config, where a committed repo with the package untracked gives null, tracked gives the commit with `git_dirty` false, an untracked file keeps it false, and an edit to a tracked file sets it true;
+    - null outside a checkout and without git.
+
+    Removing the `ls-files` guard or `--untracked-files=no` makes the throwaway-repo test fail.
+- **"Interim" wording removed** (WordNet is the v1 extractor; see the v0.2 spec entry):
+  - The `models/wordnet.py` module docstring now reads "the v1 Filter + Clean stage and the v1.0 default". The sentence saying a spaCy extractor replaces it before any public release is replaced by "A spaCy extractor is planned for v2".
+  - The comment on "top" in `DEFAULT_STOP_WORDS` and the comment in `tests/test_wordnet.py` `test_stop_words` say "a known cost of this/the extractor".
+  - No code change. Tests: 146, all passing.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.

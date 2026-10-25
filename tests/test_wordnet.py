@@ -106,7 +106,7 @@ def test_stop_words(tangible, any_noun):
     for extractor in (tangible, any_noun):
         assert one(extractor, "two women at the left side of the image") == ["woman"]
         # "top" is not a stop word (it is also a garment), so a positional "top" passes through:
-        # a known cost of the interim extractor.
+        # a known cost of the extractor.
         assert one(extractor, "two women at the top of the image") == ["woman", "top"]
 
 

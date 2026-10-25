@@ -15,6 +15,8 @@ from typing import Any
 
 from PIL import Image
 
+from ._diffusers import show_float32_warning_once
+
 
 class SDXLLightningGenerator:
     """Generate images with SDXL-Lightning.
@@ -100,6 +102,7 @@ class SDXLLightningGenerator:
         from huggingface_hub import hf_hub_download
         from safetensors.torch import load_file
 
+        show_float32_warning_once()  # before the first cast below
         torch_dtype = getattr(torch, self.dtype)
         unet_config = UNet2DConditionModel.load_config(self.base_model, subfolder="unet", revision=self.base_revision)
         unet = UNet2DConditionModel.from_config(unet_config)

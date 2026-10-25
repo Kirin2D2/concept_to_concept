@@ -9,11 +9,16 @@ Each stage takes and returns DataFrames (see functions_spec.md, TABLES), so any 
 run on its own or with a different model. generate and images_from_files write the images,
 images.csv and manifest.json into out_dir; record_stage adds a detector or extractor to the
 manifest.
+
+generate and detect report progress through the logger "concept_to_concept" at INFO level,
+so they are quiet unless logging is enabled, e.g. logging.basicConfig(level=logging.INFO).
 """
 
 from __future__ import annotations
 
+import logging
 import platform
+import subprocess
 import warnings
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -40,6 +45,8 @@ from .tables import (
 )
 
 IMAGE_DIR = "images"
+logger = logging.getLogger("concept_to_concept")
+_PACKAGE_DIR = Path(__file__).resolve().parent
 _LIBRARIES = ("numpy", "pandas", "pillow", "torch", "diffusers", "transformers", "nltk", "spacy")
 
 
@@ -53,18 +60,51 @@ def _library_versions() -> dict[str, str]:
     return versions
 
 
-def _stage_record(stage: Generator | Detector | ConceptExtractor) -> dict[str, Any]:
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _git_state() -> dict[str, Any]:
+    """git_commit and git_dirty of the git checkout the imported package lives in.
+
+    Both are None unless the package's own files are tracked there: not for a pip install
+    (even into a venv inside some other repo), and not when git is unavailable. git_dirty
+    counts changes to tracked files only, so untracked outputs and notebooks don't set it.
+    Computed on each call, since stages can run at different commits.
+    """
+
+    def git(*args: str) -> str:
+        command = ["git", "-C", str(_PACKAGE_DIR), *args]
+        return subprocess.run(command, capture_output=True, text=True, check=True, timeout=10).stdout
+
+    try:
+        git("ls-files", "--error-unmatch", "__init__.py")
+        commit = git("rev-parse", "HEAD").strip()
+        dirty = bool(git("status", "--porcelain", "--untracked-files=no").strip())
+    except (OSError, subprocess.SubprocessError):
+        return {"git_commit": None, "git_dirty": None}
+    return {"git_commit": commit, "git_dirty": dirty}
+
+
+def _stage_record(stage: Generator | Detector | ConceptExtractor, recorded_at: str | None = None) -> dict[str, Any]:
+    """The stage's settings and fingerprint, plus when and at which commit it was recorded.
+
+    recorded_at, git_commit and git_dirty never enter the fingerprint.
+    """
     return {
         "name": stage.name,
         "config": stage.config(),
         "runtime_config": stage.runtime_config(),
         "fingerprint": fingerprint(stage.name, stage.config()),
+        "recorded_at": recorded_at or _now(),
+        **_git_state(),
     }
 
 
-def _new_manifest(**fields: Any) -> dict[str, Any]:
+def _new_manifest(created_at: str | None = None, **fields: Any) -> dict[str, Any]:
     return {
-        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created_at": created_at or _now(),
+        **_git_state(),
         "versions": _library_versions(),
         **fields,
     }
@@ -73,7 +113,8 @@ def _new_manifest(**fields: Any) -> dict[str, Any]:
 def record_stage(out_dir: str | Path, role: str, stage: Detector | ConceptExtractor) -> dict[str, Any]:
     """Add `stage` to manifest.json in `out_dir` under `role` (e.g. "detector", "extractor").
 
-    Stores its name, config, runtime_config and fingerprint. Returns the updated manifest.
+    Stores its name, config, runtime_config and fingerprint, and recorded_at (now, ISO 8601
+    UTC), git_commit and git_dirty. Returns the updated manifest.
     """
     manifest = tables_io.read_manifest(out_dir)
     manifest[role] = _stage_record(stage)
@@ -135,7 +176,7 @@ def generate(
     generator_fp = fingerprint(generator.name, generator.config())
 
     rows = []
-    for prompt in prompts:
+    for done, prompt in enumerate(prompts, start=1):
         seeds = [derive_seed(base_seed, prompt, k) for k in range(n_per_prompt)]
         images = generator.generate(prompt, seeds)
         if len(images) != len(seeds):
@@ -154,14 +195,20 @@ def generate(
                     "seed": seed,
                 }
             )
+        logger.info(
+            "generate: prompt %d/%d done, %d/%d images",
+            done, len(prompts), len(rows), len(prompts) * n_per_prompt,
+        )
 
     out = pd.DataFrame(rows, columns=IMAGES_COLUMNS)
     out["seed"] = out["seed"].astype("Int64")
     tables_io.write_table(out, out_dir, "images")
+    now = _now()
     tables_io.write_manifest(
         _new_manifest(
+            now,
             source="generated",
-            generator=_stage_record(generator),
+            generator=_stage_record(generator, recorded_at=now),
             base_seed=int(base_seed),
             n_per_prompt=int(n_per_prompt),
             prompts=prompts,
@@ -321,6 +368,7 @@ def detect(
                         "detector": detector.name,
                     }
                 )
+        logger.info("detect: %d/%d images", start + len(chunk), len(images))
     out = pd.DataFrame(rows, columns=DETECTIONS_COLUMNS)
     out["score"] = out["score"].astype(float)
     if return_captions:
