@@ -122,8 +122,10 @@ Case Study 3 (disability representation; paper §4.3, A.10, Table 6, Fig. 4, 12,
   Open questions for the paper's author: none remain for CS3. The prompt suffix is resolved (main-body wording). The exact negative prompts and the person-face wording are our judgement, since Fig. 4 was qualitative, and the QA step chooses and documents tau.
 
 Case Study 5 (misalignment in synthetic ImageNet; paper §5.2, A.14, Table 8, Fig. 7, 26–33; v0.3): WordNet extractor. An audit of the StableImageNet dataset (Kinakh 2022, kaggle.com/datasets/vitaliykinakh/stable-imagenet1k). Table 8: Stable Diffusion v1.4, 50 steps, guidance 7.5, 512×512, 100 images per class, prompt "a photo of [class], realistic, high quality".
-  Classes: the eight misaligned classes of A.14 (Fig. 26–33; ImageNet-1K index from the figures' file names): 17 jay, 97 drake, 168 redbone, 345 ox, 513 cornet, 795 ski, 796 ski mask, 877 turnstile. §5.2 found misaligned classes through the co-occurrence of dreadlocks with beanie, mask and ski. Its text names turnstile, redbone, ski and ski mask; A.14 shows all eight as "the misaligned classes".
-  Controls: 50 classes drawn from the remaining StableImageNet classes with random.Random(2024).sample(remaining, 50), where remaining is the list of their ImageNet-1K indices in ascending order. Seed 2024 is fixed here; the QA report records the drawn classes.
+  Classes: the four classes that Fig. 7 attributes to dreadlocks: 168 redbone, 795 ski, 796 ski mask, 877 turnstile (ImageNet-1K indices, from the file names of A.14's Fig. 26–33). Fig. 7 shows exactly these four, labelled "Identified through localization of dreadlocks and co-occurrence: dreadlocks ↔ beanie, mask, ski" (the label is in the figure image, not the caption).
+    A.14's other four misaligned classes (17 jay, 97 drake, 345 ox, 513 cornet) aren't attributed to dreadlocks and are left out.
+  Controls: 50 classes drawn from the StableImageNet classes other than all eight misaligned classes of A.14, so no misaligned class can be drawn as a control. random.Random(2024).sample(remaining, 50), where remaining is the list of their ImageNet-1K indices in ascending order. Seed 2024 is fixed here; the QA report records the drawn classes.
+  Output: for each of the four classes, how strongly dreadlocks and its co-occurrence with beanie, mask and ski separate it from the controls.
 
 
 ROADMAP
@@ -153,7 +155,7 @@ v0.2: Case Study 3 with the WordNet extractor. Implementation order after the v0
   7. examples/cs3.ipynb, in the style of cs1.ipynb, covering the CS3 runs, the new metrics and plot_top_concepts. A brief demo of each metric beside its formula. A note that concept_stability centres on the mean of P(c|t) over prompts, which equals the paper's pooled P(c) when every prompt has the same number of images.
   8. Release: move the Unreleased CHANGELOG entries under v0.2.0, set __version__ and the pyproject.toml version to 0.2.0, tag v0.2.0.
 
-v0.3: Case Study 5 with the WordNet extractor (eight misaligned classes and 50 control classes; CASE STUDIES), examples/cs5.ipynb.
+v0.3: Case Study 5 with the WordNet extractor (the four dreadlocks classes and 50 control classes; CASE STUDIES), examples/cs5.ipynb.
 
 v1.0: pip release with WordNetExtractor as the default extractor, after review with the paper's author. Before it, a README quickstart replaces the general pipeline walk-through. Each case study keeps its own notebook (cs1, cs3, cs5).
 

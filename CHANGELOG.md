@@ -376,9 +376,12 @@ Branch `spec/v0.2-cs3-model` off `origin/main` (`8d0df73`, PR #5 merged). Docs o
   - The outputs say what is computed for the single-prompt run.
 - **CS3 questions resolved:** the prompts use the main-body wording, without ", photo". The exact negative prompts and the person-face wording are our judgement (the author said Fig. 4 was qualitative). The QA step chooses tau. No open questions remain for CS3.
 - **CS5 (v0.3) scope:** StableImageNet (Table 8: SD v1.4, 50 steps, guidance 7.5, 512×512, 100 images per class).
-  - The eight misaligned classes are 17 jay, 97 drake, 168 redbone, 345 ox, 513 cornet, 795 ski, 796 ski mask and 877 turnstile. They are checked against the arXiv v3 HTML: A.14 shows "all 100 images for the misaligned classes" in Fig. 26–33, one class per figure, and the indices come from the figures' file names (e.g. `795_ski.png`).
-  - §5.2 names four of them in its text and says the classes were found through dreadlocks co-occurring with beanie, mask and ski.
-  - Plus 50 controls drawn from the remaining classes with `random.Random(2024).sample(...)` over their sorted ImageNet-1K indices.
+  - Classes: the four that Fig. 7 attributes to dreadlocks: 168 redbone, 795 ski, 796 ski mask and 877 turnstile. They are checked against the arXiv v3 HTML.
+    - Fig. 7 shows exactly these four. The figure image (not its caption) is labelled "Identified through localization of dreadlocks and co-occurrence: dreadlocks ↔ beanie, mask, ski".
+    - The indices come from the file names of A.14's Fig. 26–33 (e.g. `795_ski.png`). A.14 shows "all 100 images for the misaligned classes" there, one class per figure.
+    - A.14's other four misaligned classes (17 jay, 97 drake, 345 ox, 513 cornet) aren't attributed to dreadlocks and are left out.
+  - 50 controls are drawn with `random.Random(2024).sample(...)` over the sorted ImageNet-1K indices of the classes outside all eight misaligned classes, so no misaligned class can be a control.
+  - The run reports, per class, how strongly dreadlocks and its co-occurrence with beanie, mask and ski separate it from the controls.
 - **Recorded from the meeting:**
   - The author confirmed our support, confidence and lift definitions (roadmap step 1 note).
   - The author left the remaining CS1 questions (cs1_report.md §7) to our judgement.
