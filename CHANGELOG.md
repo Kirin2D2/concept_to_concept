@@ -408,6 +408,53 @@ Branch `feat/v0.2-cs3-smoke` off `origin/main` (`b17a378`, PR #6 merged).
     - One baseline "A person with a limb difference" image shows an unclothed body.
   - Outputs went to a scratch folder outside the repo.
 
+### Fixes: Florence-2 grounding returned no detections; read_table floats inexact
+
+Branch `fix/florence2-use-fast` off `origin/main` (`9009a06`). Found while re-executing the CS1 notebook for v0.2 step 5: the GPU detect cell gave correct captions but no detections. Two bugs, one commit each. The step 3a entry above is left as written; this entry corrects it.
+
+- **Bug 1, step 3a #6: `Florence2Detector` returned no detections for every image.**
+  - `Florence2Processor.from_pretrained(use_fast=False)` passes `use_fast` to the tokenizer as well as the image processor. Step 3a's entry says it reaches only the image processor; that was wrong.
+  - In transformers 4.57.6:
+
+    | `use_fast` | image processor | tokenizer |
+    |---|---|---|
+    | unset (v0.1.0) | slow `CLIPImageProcessor` | `BartTokenizerFast` |
+    | `False` (step 3a) | slow | `BartTokenizer` (slow) |
+    | `True` | `CLIPImageProcessorFast` | fast |
+
+  - The slow tokenizer decodes the grounding answer with spaces between the location tokens (`a young woman <loc_295> <loc_154> …`). Florence-2's post-processing doesn't parse that form and returns no boxes, without any error. Captions were unaffected.
+  - Step 3a's test used fake transformers classes and only checked the `use_fast` given to `Florence2Processor`, so it couldn't catch this.
+  - **Fix:** `_load_processor` loads both components explicitly: `AutoImageProcessor(use_fast=self.use_fast)` and `AutoTokenizer(use_fast=True)`. Both are passed to `Florence2Processor.from_pretrained`. This restores v0.1.0's combination: slow image processor, fast tokenizer.
+  - `config()` gains `"tokenizer_use_fast": True`, and the spec's Detector line now says so.
+  - **This changes `Florence2Detector`'s fingerprint, and so `detection_id`s, again. That costs nothing:** every detector run under the step 3a fingerprint returned no detections, so no valid detections exist under it. None were kept: step 3b reused the v0.1.0 detections, and the step 4 and step 6 smoke runs didn't detect.
+- **Bug 2, build step 1: `io.read_table` parsed floats inexactly.**
+  - The tables are written exactly (pandas writes the shortest repr), but `read_csv`'s default float parser is not exact.
+  - On the CS1 QA run's `detections.csv`, 3,575 of 33,804 box coordinates (10.6%) came back one unit in the last place off, e.g. `1018.3680419921875` read as `1018.3680419921876`.
+  - **Fix:** `read_csv(..., float_precision="round_trip")`. `functions_spec.md` (TABLES) now says tables round-trip floats exactly.
+  - **No ID or fingerprint changes.** None is computed from a float read through `read_table`:
+    - fingerprints hash `config()`;
+    - `derive_seed` and `generated_image_id` hash values `generate` computes;
+    - `file_image_id` hashes file bytes;
+    - `detection_id` hashes `image_id` (read as a string), the detector fingerprint and the row index.
+  - **Saved concept files carry the old error.** `extract` copies boxes from detections read through `read_table`, so concepts tables written from read-back detections hold the off values. On the CS1 run data, about 10.8% of the box values in each concepts file are not exact float32s, while `detections.csv` has none:
+    - `cs1-wordnet/concepts.csv`: 3,999 of 37,132
+    - `cs1-wordnet/tangible/concepts.csv`: 3,870 of 36,328
+    - `cs1-wordnet-reextract/concepts.csv`: 4,012 of 37,360
+    - `cs1-wordnet-reextract/tangible/concepts.csv`: 3,883 of 36,556
+
+    The files are left as they are. The values are one unit in the last place off, and boxes are only used for cropping and drawing.
+- **Tests:** 162 → 164 (each new or changed test fails on the unfixed code):
+  - `test_floats_round_trip_bit_for_bit`: coordinates from the QA run, including two the old parser misread;
+  - `test_use_fast_reaches_only_the_image_processor` (replaces `test_load_passes_use_fast_to_the_processor`): fakes for all four transformers classes; `use_fast` reaches only the image processor; the tokenizer is always loaded fast; both components are passed to `Florence2Processor`;
+  - `test_real_processor_parses_grounding_output`: the real processor files (small; skipped if not in the HF cache) give a slow image processor and a fast tokenizer, and a grounding answer encoded and decoded through them parses to the expected labels and boxes. The slow tokenizer decodes the same string to no boxes.
+  - `test_use_fast_pinned_and_fingerprinted` also checks `tokenizer_use_fast`.
+- **New `scripts/detector_regression.py --run-dir RUN_DIR [--n 18]`** (not part of pytest):
+  - It re-detects a sample of a run's images with the current `Florence2Detector` and requires an exact match with the run: the same caption, and the same labels and box floats in the same order. `detection_id`s aren't compared.
+  - It first requires the run's manifest to name the same detector, with equal values for every config key both have. Keys added since are listed but don't block it.
+- **GPU check** on the CS1 QA run (18 images spread over all 9 prompts, RTX 5080 Laptop), with the detector fix:
+  - Before the reader fix: **0/18 images identical.** Captions, labels, counts (162 detections) and order all matched; every difference was one unit in the last place of a box coordinate, from `read_table`.
+  - After the reader fix: **18/18 images identical**, every box bit for bit. The current detector reproduces the v0.1.0 detections exactly.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.

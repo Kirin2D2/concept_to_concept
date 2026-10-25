@@ -43,6 +43,24 @@ def _use_float_coordinates(post_processor: Any) -> None:
     post_processor.dequantize = dequantize
 
 
+def _load_processor(model_id: str, revision: str | None, use_fast: bool) -> Any:
+    """Florence2Processor with the image processor picked by use_fast and a fast tokenizer.
+
+    Both components are loaded explicitly. Florence2Processor.from_pretrained(use_fast=...) passes
+    use_fast to the tokenizer too, and the slow BartTokenizer decodes grounding output with spaces
+    between the <loc_*> tokens, which post-processing doesn't parse, so every image gets no boxes.
+    """
+    from transformers import AutoImageProcessor, AutoTokenizer, Florence2Processor
+
+    image_processor = AutoImageProcessor.from_pretrained(model_id, revision=revision, use_fast=use_fast)
+    tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision, use_fast=True)
+    processor = Florence2Processor.from_pretrained(
+        model_id, revision=revision, image_processor=image_processor, tokenizer=tokenizer
+    )
+    _use_float_coordinates(processor.post_processor)
+    return processor
+
+
 class Florence2Detector:
     """Detect and localize concepts with Florence-2.
 
@@ -53,7 +71,9 @@ class Florence2Detector:
 
     use_fast picks the image processor. It is pinned to False (the slow processor, which
     v0.1.0 also used) and fingerprinted, because transformers warns that its default will
-    change to the fast one, which gives slightly different outputs.
+    change to the fast one, which gives slightly different outputs. The tokenizer is always
+    the fast one, as in v0.1.0 (the slow one breaks grounding; see _load_processor), and
+    config() records that as tokenizer_use_fast.
 
     The model loads on the first call to detect().
     """
@@ -98,6 +118,7 @@ class Florence2Detector:
             "num_beams": self.num_beams,
             "max_new_tokens": self.max_new_tokens,
             "use_fast": self.use_fast,
+            "tokenizer_use_fast": True,
         }
 
     def runtime_config(self) -> dict[str, Any]:
@@ -107,7 +128,7 @@ class Florence2Detector:
         if self._model is not None:
             return
         import torch
-        from transformers import Florence2ForConditionalGeneration, Florence2Processor
+        from transformers import Florence2ForConditionalGeneration
 
         self._torch_dtype = getattr(torch, self.dtype)
         self._model = (
@@ -117,10 +138,7 @@ class Florence2Detector:
             .to(self.device)
             .eval()
         )
-        self._processor = Florence2Processor.from_pretrained(
-            self.model_id, revision=self.revision, use_fast=self.use_fast
-        )
-        _use_float_coordinates(self._processor.post_processor)
+        self._processor = _load_processor(self.model_id, self.revision, self.use_fast)
 
     def _run(self, images: list[Image.Image], task: str, texts: list[str] | None = None) -> list[Any]:
         """Run one Florence-2 task on a batch and return each image's parsed answer."""

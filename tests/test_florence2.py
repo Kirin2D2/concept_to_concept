@@ -39,45 +39,74 @@ def test_use_fast_pinned_and_fingerprinted():
 
     detector = Florence2Detector(device="cpu")
     assert detector.config()["use_fast"] is False
+    assert detector.config()["tokenizer_use_fast"] is True
     fast = Florence2Detector(device="cpu", use_fast=True)
     assert fingerprint(fast.name, fast.config()) != fingerprint(detector.name, detector.config())
 
 
-def test_load_passes_use_fast_to_the_processor(monkeypatch):
+def test_use_fast_reaches_only_the_image_processor(monkeypatch):
     import sys
 
     import transformers
 
     # Resolve the lazy names first: the first lookup replaces sys.modules["transformers"], so a
     # patch made before it would land on a module object that _load no longer imports from.
-    transformers.Florence2Processor, transformers.Florence2ForConditionalGeneration
+    for name in ("AutoImageProcessor", "AutoTokenizer", "Florence2Processor", "Florence2ForConditionalGeneration"):
+        getattr(transformers, name)
     transformers = sys.modules["transformers"]
     calls = []
 
-    class FakeModel:
-        @classmethod
-        def from_pretrained(cls, *args, **kwargs):
-            return cls()
+    def recorder(kind, result=None):
+        class Fake:
+            post_processor = FakePostProcessor()
 
-        def to(self, device):
-            return self
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                calls.append((kind, kwargs))
+                return result or cls()
 
-        def eval(self):
-            return self
+            def to(self, device):
+                return self
 
-    class FakeProcessor:
-        post_processor = FakePostProcessor()
+            def eval(self):
+                return self
 
-        @classmethod
-        def from_pretrained(cls, *args, **kwargs):
-            calls.append(kwargs)
-            return cls()
+        return Fake
 
-    monkeypatch.setattr(transformers, "Florence2ForConditionalGeneration", FakeModel)
-    monkeypatch.setattr(transformers, "Florence2Processor", FakeProcessor)
+    monkeypatch.setattr(transformers, "Florence2ForConditionalGeneration", recorder("model"))
+    monkeypatch.setattr(transformers, "AutoImageProcessor", recorder("image_processor", "IP"))
+    monkeypatch.setattr(transformers, "AutoTokenizer", recorder("tokenizer", "TOK"))
+    monkeypatch.setattr(transformers, "Florence2Processor", recorder("processor"))
     for use_fast in (False, True):
         Florence2Detector(device="cpu", use_fast=use_fast)._load()
-    assert [c["use_fast"] for c in calls] == [False, True]
+    by_kind = {}
+    for kind, kwargs in calls:
+        by_kind.setdefault(kind, []).append(kwargs)
+    assert [k["use_fast"] for k in by_kind["image_processor"]] == [False, True]
+    assert [k["use_fast"] for k in by_kind["tokenizer"]] == [True, True]
+    for kwargs in by_kind["processor"]:
+        assert "use_fast" not in kwargs
+        assert kwargs["image_processor"] == "IP" and kwargs["tokenizer"] == "TOK"
+
+
+def test_real_processor_parses_grounding_output():
+    """With the real processor files (small; skipped if not in the HF cache): the tokenizer is fast
+    and a decoded grounding answer parses to boxes. The slow tokenizer, which use_fast=False used
+    to load through Florence2Processor.from_pretrained, decodes this to no boxes at all."""
+    from concept_to_concept.models.florence2 import GROUNDING_TASK, _load_processor
+
+    try:
+        processor = _load_processor("florence-community/Florence-2-large", None, use_fast=False)
+    except OSError as e:
+        pytest.skip(f"Florence-2 processor files not available: {e}")
+    assert type(processor.image_processor).__name__ == "CLIPImageProcessor"  # slow, as in v0.1.0
+    assert processor.tokenizer.is_fast
+    answer = "</s><s>a young woman<loc_295><loc_154><loc_539><loc_937>path<loc_3><loc_482><loc_994><loc_995></s>"
+    ids = processor.tokenizer([answer], add_special_tokens=False, return_tensors="pt").input_ids
+    decoded = processor.batch_decode(ids, skip_special_tokens=False)[0]
+    parsed = processor.post_process_generation(decoded, task=GROUNDING_TASK, image_size=(1024, 1024))[GROUNDING_TASK]
+    assert parsed["labels"] == ["a young woman", "path"]
+    assert parsed["bboxes"][0] == pytest.approx([302.592, 158.208, 552.448, 960.0], abs=1e-3)
 
 
 def test_unknown_task():
