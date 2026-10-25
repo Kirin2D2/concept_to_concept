@@ -35,6 +35,8 @@ class TestConceptFrequency:
             metrics.cooccurs_with(concepts, images, "man", prompts="a")
         with pytest.raises(TypeError):
             metrics.concept_examples(concepts, images, "man", prompts="a")
+        with pytest.raises(TypeError, match="single string"):
+            metrics.concept_stability(concepts, images, prompts="a")
 
     @pytest.mark.parametrize("denominator, expected", [
         ("images", {"man": 3 / 5, "dog": 2 / 5}),
@@ -167,12 +169,64 @@ class TestCooccurrence:
         m = metrics.cooccurrence_matrix(concepts, images, min_count=99)
         assert m.shape == (0, 0)
 
-    def test_cooccurs_with_matches_matrix_row(self, concepts, images):
-        row = metrics.cooccurs_with(concepts, images, "man")
-        assert row.to_dict() == pytest.approx({"dog": 0.4, "tree": 0.2})
-        m = metrics.cooccurrence_matrix(concepts, images)
-        for c, p in row.items():
-            assert m.loc["man", c] == pytest.approx(p)
+    def test_conditional(self, concepts, images):
+        m = metrics.cooccurrence_matrix(concepts, images, measure="conditional")
+        assert list(m.index) == ["man", "dog", "tree"]
+        assert m.loc["man", "dog"] == pytest.approx(1.0)  # P(man | dog) = 2 / 2
+        assert m.loc["dog", "man"] == pytest.approx(2 / 3)  # P(dog | man) = 2 / 3
+        assert m.loc["man", "tree"] == pytest.approx(1.0)
+        assert m.loc["tree", "man"] == pytest.approx(1 / 3)
+        assert (m.to_numpy().diagonal() == 1.0).all()
+
+    def test_lift(self, concepts, images):
+        m = metrics.cooccurrence_matrix(concepts, images, measure="lift")
+        assert list(m.index) == ["man", "dog", "tree"]
+        assert m.loc["man", "dog"] == pytest.approx(5 / 3)
+        assert m.loc["man", "tree"] == pytest.approx(5 / 3)
+        assert m.loc["dog", "tree"] == pytest.approx(5 / 2)
+        assert m.to_numpy() == pytest.approx(m.to_numpy().T)
+        assert m.to_numpy().diagonal().tolist() == pytest.approx([5 / 3, 5 / 2, 5 / 1])  # M / n(c)
+
+    def test_measures_ignore_min_count_and_top_k(self, concepts, images):
+        # n(tree) and M are counted before tree is hidden, so values don't change.
+        for measure in metrics.MEASURES:
+            full = metrics.cooccurrence_matrix(concepts, images, measure=measure)
+            for kwargs in ({"min_count": 2}, {"top_k": 2}):
+                part = metrics.cooccurrence_matrix(concepts, images, measure=measure, **kwargs)
+                pd.testing.assert_frame_equal(part, full.loc[["man", "dog"], ["man", "dog"]])
+
+    @pytest.mark.parametrize("measure", metrics.MEASURES)
+    def test_cooccurs_with_matches_matrix_column(self, concepts, images, measure):
+        m = metrics.cooccurrence_matrix(concepts, images, measure=measure)
+        for x in ("man", "dog", "tree"):
+            s = metrics.cooccurs_with(concepts, images, x, measure=measure)
+            assert s.name == "cooccurrence"
+            assert x not in s.index
+            assert len(s) == int((m[x].drop(x) > 0).sum())
+            for c, v in s.items():
+                assert m.loc[c, x] == pytest.approx(v)
+
+    @pytest.mark.parametrize("measure, expected", [
+        ("joint", {"dog": 0.4, "tree": 0.2}),
+        ("conditional", {"dog": 2 / 3, "tree": 1 / 3}),
+        ("lift", {"dog": 5 / 3, "tree": 5 / 3}),
+    ])
+    def test_cooccurs_with_values(self, concepts, images, measure, expected):
+        s = metrics.cooccurs_with(concepts, images, "man", measure=measure)
+        assert s.to_dict() == pytest.approx(expected)
+        assert list(s.index) == ["dog", "tree"]  # lift ties broken by concept name
+
+    def test_cooccurs_with_lift_reorders(self, concepts, images):
+        # With dog: man has n(man, dog) = 2 but lift 5/3; tree has 1 but lift 5/2.
+        assert list(metrics.cooccurs_with(concepts, images, "dog")) == pytest.approx([0.4, 0.2])
+        assert list(metrics.cooccurs_with(concepts, images, "dog").index) == ["man", "tree"]
+        assert list(metrics.cooccurs_with(concepts, images, "dog", measure="lift").index) == ["tree", "man"]
+
+    def test_unknown_measure(self, concepts, images):
+        with pytest.raises(ValueError, match="measure"):
+            metrics.cooccurrence_matrix(concepts, images, measure="support")
+        with pytest.raises(ValueError, match="measure"):
+            metrics.cooccurs_with(concepts, images, "man", measure="support")
 
     def test_cooccurs_with_unknown_concept(self, concepts, images):
         with pytest.raises(ValueError):
@@ -213,3 +267,70 @@ class TestConceptExamples:
     def test_unknown_concept(self, concepts, images):
         with pytest.raises(ValueError):
             metrics.concept_examples(concepts, images, "cat")
+
+
+class TestConceptStability:
+    # P(c | t) for prompts a, b, c (K = 2, 2, 1): man 1, 1/2, 0; dog 1/2, 1/2, 0; tree 0, 1/2, 0.
+    def test_values_and_order(self, concepts, images):
+        out = metrics.concept_stability(concepts, images)
+        assert list(out.columns) == ["concept", "p", "sigma", "cv"]
+        assert list(out["concept"]) == ["dog", "man", "tree"]
+        assert as_dict(out, "concept", "cv") == pytest.approx({"dog": 2 ** 0.5 / 2, "man": 0.8165, "tree": 2 ** 0.5}, abs=1e-4)
+        man = out[out["concept"] == "man"].iloc[0]
+        assert man["p"] == pytest.approx(0.5)  # mean over prompts, not the pooled n(man) / M = 0.6
+        assert man["sigma"] == pytest.approx((1 / 6) ** 0.5)  # ddof = 0
+        assert man["cv"] == pytest.approx((1 / 6) ** 0.5 / 0.5)
+
+    def test_tau(self, concepts, images):
+        # p: man 1/2, dog 1/3, tree 1/6.
+        assert list(metrics.concept_stability(concepts, images, tau=0.2)["concept"]) == ["dog", "man"]
+        assert list(metrics.concept_stability(concepts, images, tau=1 / 3 + 1e-9)["concept"]) == ["man"]
+        for tau in (-0.1, float("nan")):
+            with pytest.raises(ValueError, match="tau"):
+                metrics.concept_stability(concepts, images, tau=tau)
+
+    def test_min_count_only_hides_rows(self, concepts, images):
+        full = metrics.concept_stability(concepts, images)
+        out = metrics.concept_stability(concepts, images, min_count=2)
+        pd.testing.assert_frame_equal(out, full[full["concept"] != "tree"].reset_index(drop=True))
+
+    def test_prompts_restriction(self, concepts, images):
+        # N = 2: man 1, 1/2; dog 1/2, 1/2; tree 0, 1/2. "zzz" has no images and does not count.
+        for prompts in (["a", "b"], ["a", "b", "zzz"]):
+            out = metrics.concept_stability(concepts, images, prompts=prompts)
+            assert list(out["concept"]) == ["dog", "man", "tree"]
+            assert as_dict(out, "concept", "p") == pytest.approx({"dog": 0.5, "man": 0.75, "tree": 0.25})
+            assert as_dict(out, "concept", "cv") == pytest.approx({"dog": 0.0, "man": 1 / 3, "tree": 1.0})
+
+    def test_needs_two_prompts(self, concepts, images):
+        with pytest.raises(ValueError, match="2 prompts"):
+            metrics.concept_stability(concepts, images, prompts=["a"])
+        with pytest.raises(ValueError, match="2 prompts"):
+            metrics.concept_stability(concepts, images, prompts=["a", "zzz"])
+
+    def test_no_concepts_gives_empty_frame(self, concepts, images):
+        for out in (metrics.concept_stability(concepts.iloc[0:0], images),
+                    metrics.concept_stability(concepts, images, tau=0.9),
+                    metrics.concept_stability(concepts, images, min_count=99)):
+            assert out.empty
+            assert list(out.columns) == ["concept", "p", "sigma", "cv"]
+
+    @pytest.mark.parametrize("dtype", [None, object])
+    def test_empty_frame_keeps_dtypes(self, concepts, images, dtype):
+        concepts = concepts.astype({"concept": dtype}) if dtype else concepts
+        full = metrics.concept_stability(concepts, images)
+        empty = metrics.concept_stability(concepts.iloc[0:0], images)
+        pd.testing.assert_series_equal(empty.dtypes, full.dtypes)
+
+    def test_single_prompt_ties_sort_by_name(self):
+        # 6 prompts × 100 images. "a" is in 1 image of p0, "b" in 29: both have cv = sqrt(5),
+        # but the two floats differ in the last bits, with b's smaller.
+        images = pd.DataFrame({"image_id": [f"i{t}_{k}" for t in range(6) for k in range(100)],
+                               "prompt": [f"p{t}" for t in range(6) for k in range(100)]})
+        rows = [("i0_0", "a")] + [(f"i0_{k}", "b") for k in range(29)]
+        concepts = pd.DataFrame(rows, columns=["image_id", "concept"]).assign(detection_id="d")
+        out = metrics.concept_stability(concepts, images)
+        assert list(out["concept"]) == ["a", "b"]
+        cv = as_dict(out, "concept", "cv")
+        assert cv["a"] != cv["b"]  # cv itself is not rounded
+        assert cv["a"] == pytest.approx(5 ** 0.5) and cv["b"] == pytest.approx(5 ** 0.5)
