@@ -312,6 +312,14 @@ Branch `feat/v0.2-qa-fixes` off `origin/main` (`185049f`, PR #2 merged). One com
   - The comment on "top" in `DEFAULT_STOP_WORDS` and the comment in `tests/test_wordnet.py` `test_stop_words` say "a known cost of this/the extractor".
   - No code change. Tests: 146, all passing.
 
+### v0.2 step 3b: CS1 re-extraction
+
+Branch `qa/cs1-reextract` off `origin/main` (`da1a193`, PR #3 merged). Only `scripts/qa/` changed.
+
+- `scripts/qa/cs1_run.py extract --out DIR` and `scripts/qa/cs1_analyze.py --out DIR`: read the CS1 run's detections and images from `../c2c-qa-runs/cs1-wordnet` but write concepts, the extractor manifest entries, timings and the analysis to DIR. DIR's `manifest.json` starts as a copy of the run's. Without `--out` both scripts behave as before.
+- Re-extracted the CS1 QA detections with the current `WordNetExtractor` (`any_noun` primary, `tangible` secondary) into `../c2c-qa-runs/cs1-wordnet-reextract/` and re-ran the analysis there. The original run folder is unchanged (SHA-256 of every file outside `images/`).
+- `cs1_report.md` §9 addendum: the only extractor change since `171890f` is that "top" is no longer a stop word. It adds 57 "top" rows (53 images) and removes none. Claim tables, top-15 lists, pair counts and figures are identical, and `clothing.csv` gains a "top" row. No claim verdict changes. Issue 3 is partly resolved: "tank top" now gives "top" but still also "tank". A one-line pointer to §9 is added under the verdicts at the top of the report.
+
 ### v0.2 step 4: DiffusersGenerator
 
 Branch `feat/v0.2-diffusers-generator` off `origin/main` (`185049f`), rebased onto `da1a193` (PR #3, step 3a, merged).
