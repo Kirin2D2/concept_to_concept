@@ -11,6 +11,11 @@ Common optional parameters:
     top_k:     keep only the top k rows (or concepts, for cooccurrence_matrix).
     strict:    concept rows whose image_id is not in `images` are dropped with a warning
                giving their count; strict=True raises ValueError instead.
+    measure:   for cooccurrence_matrix and cooccurs_with, "joint" (support, P(a, b); default),
+               "conditional" (confidence, P(a | b)) or "lift" (P(a, b) / (P(a) P(b))).
+               The paper names support, confidence and lift (§3) but gives no formulas for
+               them, so these are the standard association-rule definitions, with images as
+               transactions and concepts as items.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ import pandas as pd
 from .tables import BOX_COLUMNS
 
 DENOMINATORS = ("images", "image_concept_pairs")
+MEASURES = ("joint", "conditional", "lift")
 
 
 def _restrict(
@@ -62,6 +68,11 @@ def _concept_counts(pairs: pd.DataFrame, min_count: int) -> pd.Series:
 def _check_denominator(denominator: str) -> None:
     if denominator not in DENOMINATORS:
         raise ValueError(f"denominator must be one of {DENOMINATORS}, got {denominator!r}")
+
+
+def _check_measure(measure: str) -> None:
+    if measure not in MEASURES:
+        raise ValueError(f"measure must be one of {MEASURES}, got {measure!r}")
 
 
 def _sort_by_frequency(df: pd.DataFrame, by: list[str] | None = None) -> pd.DataFrame:
@@ -160,19 +171,28 @@ def concept_frequency_by_prompt(
 def cooccurrence_matrix(
     concepts: pd.DataFrame,
     images: pd.DataFrame,
+    measure: str = "joint",
     prompts: Sequence[str] | None = None,
     min_count: int = 1,
     top_k: int | None = None,
     strict: bool = False,
 ) -> pd.DataFrame:
-    """Joint co-occurrence matrix C[c, c'] = P(c, c') = n(c, c') / M (paper Eq. 5).
+    """Co-occurrence matrix C[a, b] for concepts a (row) and b (column).
 
-    Symmetric, with diagonal C[c, c] = P(c). Rows and columns are ordered by n(c), highest
-    first; top_k keeps only the k most frequent concepts.
+    measure="joint" (default, paper Eq. 5): C[a, b] = P(a, b) = n(a, b) / M. Symmetric,
+    with diagonal C[a, a] = P(a).
+    measure="conditional": C[a, b] = P(a | b) = n(a, b) / n(b). Column b reads "in images
+    that contain b, how often does each concept appear?". Not symmetric; diagonal 1.
+    measure="lift": C[a, b] = n(a, b) · M / (n(a) n(b)). Symmetric; diagonal M / n(a).
+    Lift is unstable for rare concepts, so use it with min_count.
+
+    Rows and columns are ordered by n(c), highest first, under every measure; top_k keeps
+    only the k most frequent concepts.
 
     The matrix is dense (vocabulary² cells), and min_count and top_k are applied before it
     is built. Use them to keep large raw vocabularies manageable.
     """
+    _check_measure(measure)
     concepts, images = _restrict(concepts, images, prompts, strict)
     pairs = _image_concept_pairs(concepts)
     counts = _concept_counts(pairs, min_count)
@@ -186,7 +206,13 @@ def cooccurrence_matrix(
     n = joint.groupby(["concept", "concept_other"]).size().unstack(fill_value=0)
     n = n.reindex(index=vocab, columns=vocab, fill_value=0)
 
-    matrix = n / len(images) if len(images) else n.astype(float)
+    # counts holds n(c) for exactly the concepts in vocab, unchanged by min_count and top_k.
+    if measure == "conditional":
+        matrix = n / counts
+    elif measure == "lift":
+        matrix = n.mul(len(images) / counts, axis=0) / counts
+    else:
+        matrix = n / len(images) if len(images) else n.astype(float)
     matrix.index.name = matrix.columns.name = "concept"
     return matrix
 
@@ -195,28 +221,39 @@ def cooccurs_with(
     concepts: pd.DataFrame,
     images: pd.DataFrame,
     concept: str,
+    measure: str = "joint",
     prompts: Sequence[str] | None = None,
     min_count: int = 1,
     top_k: int | None = None,
     strict: bool = False,
 ) -> pd.Series:
-    """What co-occurs with `concept`? Row X of the co-occurrence matrix, without building it.
+    """What co-occurs with `concept`? Column X of the co-occurrence matrix, without building it.
 
-    For every c != X with n(c, X) > 0: P(c, X) = n(c, X) / M, highest first. v1 ranks by
-    joint probability only. min_count filters the other concepts on n(c).
+    For every c != X with n(c, X) > 0, the value is C[c, X] under `measure`:
+    P(c, X) = n(c, X) / M for "joint", P(c | X) = n(c, X) / n(X) for "conditional", and
+    n(c, X) · M / (n(c) n(X)) for "lift". Highest first, ties by concept name. "conditional"
+    ranks the same as "joint"; "lift" reorders. min_count filters the other concepts on n(c).
 
     Raises ValueError if X never appears in the restricted images.
     """
+    _check_measure(measure)
     concepts, images = _restrict(concepts, images, prompts, strict)
     pairs = _image_concept_pairs(concepts)
     with_x = pairs.loc[pairs["concept"] == concept, "image_id"]
     if with_x.empty:
         raise ValueError(f"concept {concept!r} does not appear in any image")
 
-    keep = _concept_counts(pairs, min_count).index
+    all_counts = pairs["concept"].value_counts()
+    keep = all_counts[all_counts >= min_count].index
     others = pairs[pairs["image_id"].isin(with_x) & (pairs["concept"] != concept) & pairs["concept"].isin(keep)]
     counts = others["concept"].value_counts()
-    result = (counts / len(images)).sort_index().sort_values(ascending=False, kind="stable")
+    if measure == "conditional":
+        values = counts / len(with_x)
+    elif measure == "lift":
+        values = counts * len(images) / (all_counts[counts.index] * len(with_x))
+    else:
+        values = counts / len(images)
+    result = values.sort_index().sort_values(ascending=False, kind="stable")
     result.index.name = "concept"
     result.name = "cooccurrence"
     return result if top_k is None else result.head(top_k)
@@ -264,3 +301,50 @@ def concept_examples(
     boxes = boxes.sort_values(["_order", "detection_id"], kind="stable")
     out = boxes.merge(images[["image_id", "prompt", "image_path"]], on="image_id", how="left", sort=False)
     return out[["image_id", "prompt", "image_path", *BOX_COLUMNS]].reset_index(drop=True)
+
+
+def concept_stability(
+    concepts: pd.DataFrame,
+    images: pd.DataFrame,
+    prompts: Sequence[str] | None = None,
+    tau: float = 0.0,
+    min_count: int = 1,
+    strict: bool = False,
+) -> pd.DataFrame:
+    """Coefficient of variation of each concept across prompts (paper Eq. 6, Appendix A.1).
+
+    Over the N prompts t_i: P(c | t_i) = n_{t_i}(c) / K_{t_i}, with 0 for a prompt whose
+    images never contain c. p is the mean of P(c | t_i) over prompts (not the pooled
+    n(c) / M), sigma the population standard deviation (ddof=0), and cv = sigma / p.
+    Small cv: a persistent concept; large cv: a triggered concept.
+
+    Keeps concepts with p > tau. min_count only hides rows; it never changes p or sigma.
+    Returns columns [concept, p, sigma, cv], sorted by cv ascending, ties by concept name;
+    an empty frame with those columns if no concept remains.
+
+    Raises ValueError if tau < 0, or if fewer than 2 prompts have images after the prompts
+    restriction.
+    """
+    if tau < 0:
+        raise ValueError(f"tau must be >= 0, got {tau!r}")
+    concepts, images = _restrict(concepts, images, prompts, strict)
+    n_images = images.groupby("prompt").size()
+    if len(n_images) < 2:
+        raise ValueError(f"concept_stability needs at least 2 prompts with images, got {len(n_images)}")
+
+    pairs = _image_concept_pairs(concepts).merge(images[["image_id", "prompt"]], on="image_id")
+    if pairs.empty:
+        return pd.DataFrame({"concept": pd.Series(dtype=object), **{c: pd.Series(dtype=float) for c in ("p", "sigma", "cv")}})
+
+    # A groupby count has rows only for (prompt, concept) pairs that occur; zero-fill the rest
+    # so that every prompt contributes to the mean and the variance.
+    grid = pd.MultiIndex.from_product([n_images.index, pairs["concept"].unique()], names=["prompt", "concept"])
+    counts = pairs.groupby(["prompt", "concept"]).size().reindex(grid, fill_value=0)
+    freq = counts.unstack("concept").div(n_images, axis=0)
+
+    p = freq.mean()
+    sigma = freq.std(ddof=0)
+    out = pd.DataFrame({"concept": p.index, "p": p.to_numpy(), "sigma": sigma.to_numpy()})
+    out["cv"] = out["sigma"] / out["p"]
+    out = out[(out["p"] > tau) & out["concept"].isin(_concept_counts(pairs, min_count).index)]
+    return out.sort_values(["cv", "concept"]).reset_index(drop=True)

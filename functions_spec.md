@@ -174,6 +174,8 @@ Co-occurrence measures (functions 3 and 4):
    min_count only hides rows (n(c) counted across all restricted images); it never changes p or
    sigma. The vocabulary is the concepts present in the images that remain after the prompts
    restriction, so p > 0 and cv is defined for every row.
+   If no concept remains (none in the restricted images, or all removed by tau or min_count),
+   the result is an empty DataFrame with columns [concept, p, sigma, cv].
    For stability within a group of prompts (e.g. per action, Fig. 11), restrict with prompts=.
 
 viz.plot_concept(examples, mode="crop", ncols=5, show_prompt=True, image_root=None,

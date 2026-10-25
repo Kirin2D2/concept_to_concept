@@ -236,6 +236,25 @@ Spec only; no code changes. Branch `spec/v0.2` off `main` (45799f0). The tag `v0
   - The spec lists the known deviations and the open questions for the paper's author: the revised prompt behind "increase: person, face", the ", photo" suffix, and τ.
 - **Notebooks (planned):** `examples/demo.ipynb` is renamed to `examples/cs1.ipynb` in step 5 and re-executed on the re-extracted CS1 data from step 3b, `examples/cs3.ipynb` follows in step 7, and `cs5.ipynb` comes in v0.3. A README quickstart replaces the general walk-through before v1.0.
 
+### v0.2 step 1: co-occurrence measures, concept_stability
+
+The v0.2 spec (`spec/v0.2`, `e736ec7`) was fast-forwarded into `main` as its approval. Branch `feat/v0.2-metrics` off `main`.
+
+- **`metrics.cooccurrence_matrix` and `metrics.cooccurs_with`: new `measure="joint" | "conditional" | "lift"`** (functions_spec.md 3, 4), validated by `_check_measure` against the new `MEASURES`. An unknown measure raises `ValueError`. Under the default `"joint"`, results are unchanged.
+  - `measure` is the third parameter of `cooccurrence_matrix` and the fourth of `cooccurs_with`, before `prompts`, as `denominator` is for the frequency functions. Callers that passed `prompts` by position would break. Every call site in the repo passes it by keyword.
+  - The matrix divides by the n(c) already computed for ordering. Those counts are taken before `min_count` and `top_k` hide concepts, so hiding a concept never changes the other values (tested under every measure).
+  - `cooccurs_with(X)` returns column X under every measure, i.e. `C.loc[c, X]`, using n(X) = the number of images containing X and n(c) per concept. Ties are still ordered by concept name, including lift ties.
+  - Docstrings: the module docstring describes `measure` and notes that the paper names support, confidence and lift but gives no formulas, so the standard association-rule definitions are used. Removed "v1 ranks by joint probability only" from `cooccurs_with`.
+- **New `metrics.concept_stability`** (functions_spec.md 6; paper Eq. 6, A.1). Returns `[concept, p, sigma, cv]`, sorted by cv ascending, then concept.
+  - Prompt × concept counts are reindexed over every pair with `fill_value=0` before the mean and std, so a prompt without c counts as 0 rather than being dropped. `std(ddof=0)`.
+  - `tau < 0` is checked before the `prompts` restriction; N < 2 after it, counting only prompts that have images.
+- **Spec addition (`functions_spec.md` 6):** if no concept remains (none in the restricted images, or all removed by `tau` or `min_count`), `concept_stability` returns an empty DataFrame with columns `[concept, p, sigma, cv]`.
+- Tests: 103 → 119 (`test_metrics.py`: 33 → 49). New tests cover:
+  - conditional values (P(man | dog) = 1, P(dog | man) = 2/3) with a diagonal of exactly 1.0, and lift values (man–dog 5/3, man–tree 5/3, dog–tree 5/2) with diagonal M / n(c);
+  - `cooccurs_with(X)[c] == matrix.loc[c, X]` for every X under all three measures (replaces `test_cooccurs_with_matches_matrix_row`), and lift reordering what co-occurs with dog;
+  - `concept_stability` values on the fixture (cv: dog √2/2, man ≈ 0.8165, tree √2; man p = 0.5, not the pooled 0.6), `tau`, `min_count` only hiding rows, `prompts=` (including a prompt with no images), N < 2, and the empty result;
+  - `prompts="a"` raising `TypeError` in `concept_stability`, and unknown measures raising `ValueError`.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
