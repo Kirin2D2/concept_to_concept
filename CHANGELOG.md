@@ -283,6 +283,10 @@ Branch `feat/v0.2-viz` off `origin/main` (`2f1bda9`, PR #1 merged).
 Branch `feat/v0.2-qa-fixes` off `origin/main` (`185049f`, PR #2 merged). One commit per fix.
 
 - **#4, progress half (cs1_report.md §6):** `pipeline.generate` and `pipeline.detect` log progress to the logger `"concept_to_concept"` at INFO level: `generate: prompt 3/18 done, 150/900 images` after each prompt, and `detect: 64/900 images` after each chunk. The package adds no handler and sets no level, so this is quiet unless the user enables logging (e.g. `logging.basicConfig(level=logging.INFO)`); the `pipeline` module docstring says so. Resume and per-chunk writes stay v2. Tests: 134 → 136 (messages and level for both stages, and no handler or level set on the logger).
+- **#5, diffusers float32 warning:** new shared helper `models/_diffusers.py`, `show_float32_warning_once()`. It adds a `logging.Filter` to diffusers' `diffusers.models.modeling_utils` logger that lets each distinct "There are modules in … should be kept in float32" message through once per process and passes every other record unchanged. The message names the model class, so a CS1-style run now prints two lines (the UNet cast at load, the first VAE cast) instead of 1,801. Calling it again adds no second filter.
+  - In diffusers 0.39, `ModelMixin.to()` warns on every dtype cast, even with an empty module list. The SDXL pipeline casts its VAE up and back for each image, hence two per image.
+  - `SDXLLightningGenerator._load` calls it before its first cast. `DiffusersGenerator` (step 4) will too.
+  - Tests: 136 → 138 (`tests/test_diffusers.py`): repeated, interleaved and unrelated messages through the filter, and four casts of a tiny real `AutoencoderKL` built from its config (no download) giving one warning. The same four casts give four warnings without the helper.
 
 ### Environment
 
