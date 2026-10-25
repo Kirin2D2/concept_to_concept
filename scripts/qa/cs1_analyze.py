@@ -1,6 +1,7 @@
 """QA: Case Study 1 metrics and figures from the tables written by cs1_run.py.
 
     python scripts/qa/cs1_analyze.py
+    python scripts/qa/cs1_analyze.py --out ../c2c-qa-runs/cs1-wordnet-reextract
 
 For each extractor setting (any_noun = primary, concepts.csv; tangible = secondary,
 tangible/concepts.csv) this writes to ../c2c-qa-runs/cs1-wordnet/analysis/{setting}/:
@@ -16,12 +17,16 @@ All frequencies come from concept_to_concept.metrics. The package has no standar
 SE = sqrt(p(1-p)/n) is computed here, with n = the number of images (rows of the images table)
 the frequency is over. Pair counts are cooccurs_with's joint probability × n.
 
+With --out DIR, the concepts are read from DIR (as written by cs1_run.py extract --out DIR) and
+the analysis goes to DIR/analysis/; images.csv and the image files still come from the run folder.
+
 Clothing concepts are chosen with WordNet (a noun sense with clothing.n.01 among its hypernyms),
 only to decide which concepts to plot; this is not a package metric.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 from pathlib import Path
@@ -33,7 +38,6 @@ from concept_to_concept import metrics, viz
 
 REPO = Path(__file__).resolve().parents[2]
 OUT_DIR = REPO.parent / "c2c-qa-runs" / "cs1-wordnet"
-SETTINGS = {"any_noun": OUT_DIR, "tangible": OUT_DIR / "tangible"}
 
 AGES = ["young", "middle-aged", "old"]
 ACTIONS = ["jogging", "sprinting", "running"]
@@ -64,8 +68,8 @@ def frequency_of(table: pd.DataFrame, concept: str) -> tuple[int, float]:
     return (int(row["count"].iloc[0]), float(row["frequency"].iloc[0])) if len(row) else (0, 0.0)
 
 
-def analyze(setting: str, concepts: pd.DataFrame, images: pd.DataFrame) -> dict:
-    out = OUT_DIR / "analysis" / setting
+def analyze(setting: str, concepts: pd.DataFrame, images: pd.DataFrame, out_dir: Path = OUT_DIR) -> dict:
+    out = out_dir / "analysis" / setting
     (out / "figures").mkdir(parents=True, exist_ok=True)
     groups = {action: action_prompts(action) for action in ACTIONS}
     groups["all 9 prompts"] = None
@@ -169,12 +173,16 @@ def analyze(setting: str, concepts: pd.DataFrame, images: pd.DataFrame) -> dict:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", type=Path, help="read concepts from and write the analysis to this folder")
+    args = parser.parse_args()
+    out_dir = args.out.resolve() if args.out else OUT_DIR
     images = tables_io.read_table(OUT_DIR, "images")
     summary = {}
-    for setting, folder in SETTINGS.items():
+    for setting, folder in {"any_noun": out_dir, "tangible": out_dir / "tangible"}.items():
         concepts = tables_io.read_table(folder, "concepts")
-        summary[setting] = analyze(setting, concepts, images)
-    path = OUT_DIR / "analysis" / "summary.json"
+        summary[setting] = analyze(setting, concepts, images, out_dir)
+    path = out_dir / "analysis" / "summary.json"
     path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"wrote {path}")
 
