@@ -12,6 +12,8 @@ MODULES
 TABLES
 Boxes are xyxy in absolute pixels (Florence-2's native output). Box columns are x1, y1, x2, y2,
 never a single bbox column.
+Tables round-trip floats exactly: io.read_table returns the float values io.write_table wrote,
+bit for bit (CSV parsed with float_precision="round_trip").
 
   images:     one row per image
               [image_id, image_path, prompt, width, height, seed (nullable)]

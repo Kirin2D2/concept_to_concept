@@ -90,6 +90,16 @@ class TestIo:
         assert dict(zip(out["concept"], out["count"])) == {"man": 2, "dog": 1}
         assert len(metrics.concept_frequency_by_prompt(concepts, back, prompts=["03"])) == 1
 
+    def test_floats_round_trip_bit_for_bit(self, tmp_path, concepts):
+        # Florence-2 box coordinates from the CS1 QA run. pandas' default CSV parser read the
+        # first two back one unit in the last place off (…9921876, …44533).
+        values = [1018.3680419921875, 112.12800598144531, 302.5920104980469, 0.1 + 0.2, 1e-300, 2.5]
+        concepts = concepts.iloc[: len(values)].assign(x1=values, y1=values[::-1], score=values)
+        io.write_table(concepts, tmp_path, "concepts")
+        back = io.read_table(tmp_path, "concepts")
+        for col in ["x1", "y1", "score"]:
+            assert back[col].tolist() == concepts[col].tolist()
+
     def test_unknown_table(self, tmp_path):
         with pytest.raises(ValueError):
             io.read_table(tmp_path, "boxes")
