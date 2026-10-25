@@ -291,6 +291,22 @@ Branch `feat/v0.2-qa-fixes` off `origin/main` (`185049f`, PR #2 merged). One com
   - Checked first in the installed transformers 4.57.6: `Florence2Processor` passes `use_fast` through to `AutoImageProcessor`. Unset (v0.1.0) and `False` both load `CLIPImageProcessor`, and `True` loads `CLIPImageProcessorFast`. Only the unset call prints transformers' "`use_fast` is unset" warning. So `False` keeps v0.1.0's processor and silences that warning.
   - Tests: 138 → 140. `use_fast` is `False` in `config()` and changes the fingerprint. `_load`, with fake transformers classes, passes `use_fast` to the processor.
   - Test note: the test resolves `transformers.Florence2Processor` before monkeypatching. transformers' first lookup of a lazy name replaces `sys.modules["transformers"]`, and `monkeypatch.setattr` does that lookup itself, so without this the patch went to a module object `_load` no longer imports from.
+- **#7, code and time per stage in `manifest.json`:**
+  - Every stage record (`generator`, and each `record_stage` role) now also has `recorded_at` (ISO 8601 UTC, seconds), `git_commit` and `git_dirty`.
+  - The top level gets `git_commit` and `git_dirty` next to `created_at`, so `images_from_files` manifests, which have no stage record, are covered too.
+  - The generator's `recorded_at` is the same timestamp as `created_at`. `record_stage` stamps the time it is called and leaves earlier stages untouched. None of these fields enter a fingerprint.
+  - `pipeline._git_state()` runs git in the folder of the imported package, not the current directory, and is computed on each call, since stages can run at different commits.
+  - Both fields are null unless the package's `__init__.py` is tracked in that checkout (`git ls-files --error-unmatch`). This covers a pip install, even a non-editable one into a `.venv` inside some other repo, which would otherwise report that repo's commit. They are also null when git is missing or fails.
+  - `git_dirty` counts changes to tracked files only (`--untracked-files=no`), so untracked outputs and notebooks don't mark a run dirty.
+  - Tests: 140 → 146 (`TestManifestProvenance` in `test_generate.py`):
+    - the real checkout's commit and dirty state in the top level and in both stage records;
+    - `recorded_at` per stage (UTC, whole seconds, equal to `created_at` for the generator, unchanged by a later `record_stage`);
+    - fingerprints unchanged;
+    - top-level fields for `images_from_files`;
+    - a throwaway repo, isolated from the user's git config, where a committed repo with the package untracked gives null, tracked gives the commit with `git_dirty` false, an untracked file keeps it false, and an edit to a tracked file sets it true;
+    - null outside a checkout and without git.
+
+    Removing the `ls-files` guard or `--untracked-files=no` makes the throwaway-repo test fail.
 
 ### Environment
 

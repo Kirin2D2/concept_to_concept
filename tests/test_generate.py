@@ -1,5 +1,8 @@
 import logging
+import shutil
+import subprocess
 import warnings
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
 import pandas as pd
@@ -132,6 +135,105 @@ class TestGenerate:
         assert manifest["detector"]["config"] == {"task": "x"}
         assert manifest["detector"]["runtime_config"] == {"batch_size": 4}
         assert manifest["generator"]["name"] == "fake-generator"  # earlier stages kept
+
+
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+class Stage:
+    name = "fake-detector"
+
+    def config(self):
+        return {"task": "x"}
+
+    def runtime_config(self):
+        return {}
+
+
+class TestManifestProvenance:
+    """recorded_at per stage, and git_commit / git_dirty per stage and at the top level."""
+
+    @needs_git
+    def test_records_the_package_checkout(self, tmp_path):
+        package_dir = pipeline._PACKAGE_DIR
+        try:
+            git(package_dir, "ls-files", "--error-unmatch", "__init__.py")
+        except subprocess.CalledProcessError:
+            pytest.skip("the package is not tracked in a git checkout here")
+        pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
+        manifest = pipeline.record_stage(tmp_path, "detector", Stage())
+        commit = git(package_dir, "rev-parse", "HEAD")
+        dirty = bool(git(package_dir, "status", "--porcelain", "--untracked-files=no"))
+        for record in (manifest, manifest["generator"], manifest["detector"]):
+            assert record["git_commit"] == commit and record["git_dirty"] is dirty
+
+    def test_recorded_at_per_stage(self, tmp_path):
+        before = datetime.now(timezone.utc).replace(microsecond=0)
+        pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
+        generated = io.read_manifest(tmp_path)
+        assert generated["generator"]["recorded_at"] == generated["created_at"]
+        manifest = pipeline.record_stage(tmp_path, "detector", Stage())
+        detector_at = datetime.fromisoformat(manifest["detector"]["recorded_at"])
+        assert detector_at.utcoffset() == timedelta(0) and detector_at.microsecond == 0
+        assert before <= detector_at <= datetime.now(timezone.utc)
+        assert manifest["generator"]["recorded_at"] == generated["created_at"]  # earlier stage untouched
+
+    def test_not_part_of_the_fingerprint(self, tmp_path):
+        pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
+        record = io.read_manifest(tmp_path)["generator"]
+        from concept_to_concept.ids import fingerprint
+
+        assert record["fingerprint"] == fingerprint("fake-generator", {"version": 1})
+
+    def test_images_from_files_has_top_level_git_fields(self, tmp_path):
+        pipeline.images_from_files(pd.DataFrame({"prompt": ["p"], "image": [png_bytes((1, 2, 3))]}), tmp_path)
+        manifest = io.read_manifest(tmp_path)
+        assert {"created_at", "git_commit", "git_dirty"} <= set(manifest)
+
+    @needs_git
+    def test_null_unless_the_package_is_tracked(self, tmp_path, monkeypatch):
+        # A throwaway repo standing in for the package's folder, isolated from the user's git config.
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        for var in ("AUTHOR", "COMMITTER"):
+            monkeypatch.setenv(f"GIT_{var}_NAME", "test")
+            monkeypatch.setenv(f"GIT_{var}_EMAIL", "test@example.com")
+        repo = tmp_path / "repo"
+        package = repo / "pkg"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("")
+        (repo / "README").write_text("other files")
+        git(repo, "init", "-q")
+        git(repo, "add", "README")
+        git(repo, "commit", "-q", "-m", "readme")
+        monkeypatch.setattr(pipeline, "_PACKAGE_DIR", package)
+        # A repo with commits, but the package isn't tracked (like a pip install into a venv in a repo).
+        assert pipeline._git_state() == {"git_commit": None, "git_dirty": None}
+
+        git(repo, "add", "pkg/__init__.py")
+        git(repo, "commit", "-q", "-m", "package")
+        commit = git(repo, "rev-parse", "HEAD")
+        assert pipeline._git_state() == {"git_commit": commit, "git_dirty": False}
+        (repo / "untracked.csv").write_text("x")  # untracked files don't count
+        assert pipeline._git_state()["git_dirty"] is False
+        (package / "__init__.py").write_text("x = 1")
+        assert pipeline._git_state() == {"git_commit": commit, "git_dirty": True}
+
+    def test_null_outside_git_or_without_git(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pipeline, "_PACKAGE_DIR", tmp_path)  # not a git checkout
+        assert pipeline._git_state() == {"git_commit": None, "git_dirty": None}
+
+        def no_git(*args, **kwargs):
+            raise FileNotFoundError("git")
+
+        monkeypatch.setattr(pipeline.subprocess, "run", no_git)
+        pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path / "run")
+        manifest = io.read_manifest(tmp_path / "run")
+        assert manifest["git_commit"] is None and manifest["generator"]["git_dirty"] is None
 
 
 def png_bytes(color, fmt="PNG"):
