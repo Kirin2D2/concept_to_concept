@@ -320,6 +320,38 @@ Branch `qa/cs1-reextract` off `origin/main` (`da1a193`, PR #3 merged). Only `scr
 - Re-extracted the CS1 QA detections with the current `WordNetExtractor` (`any_noun` primary, `tangible` secondary) into `../c2c-qa-runs/cs1-wordnet-reextract/` and re-ran the analysis there. The original run folder is unchanged (SHA-256 of every file outside `images/`).
 - `cs1_report.md` §9 addendum: the only extractor change since `171890f` is that "top" is no longer a stop word. It adds 57 "top" rows (53 images) and removes none. Claim tables, top-15 lists, pair counts and figures are identical, and `clothing.csv` gains a "top" row. No claim verdict changes. Issue 3 is partly resolved: "tank top" now gives "top" but still also "tank". A one-line pointer to §9 is added under the verdicts at the top of the report.
 
+### v0.2 step 4: DiffusersGenerator
+
+Branch `feat/v0.2-diffusers-generator` off `origin/main` (`185049f`), rebased onto `da1a193` (PR #3, step 3a, merged).
+
+- **Spec addition (`project_overview.md`):** `ValueError` once the pipeline class is resolved if `negative_prompt` is set and the class's `__call__` has a `true_cfg_scale` parameter (Flux and others). There, `guidance_scale` is distilled guidance and the negative prompt is used only when `true_cfg_scale > 1`, so Flux passed both of the spec's checks and silently ignored the negative prompt. `true_cfg_scale` support is added to the v2 list.
+- **New `models/diffusers_generic.py`, `DiffusersGenerator(model_id, *, revision=None, num_inference_steps, guidance_scale, height, width, dtype=None, variant=None, negative_prompt=None, generator_device=None, device=None, batch_size=1, cpu_offload=False)`**, as in the spec. `name = "diffusers"`. `SDXLLightningGenerator` is unchanged.
+  - Everything after `model_id` is keyword-only, since the required steps, guidance and size come after the defaulted `revision`.
+  - `config()` holds the spec's keys plus `"pipeline_class"` (e.g. `"StableDiffusionXLPipeline"`).
+  - The class is resolved the way `AutoPipelineForText2Image` does it: `_class_name` from `model_index.json` (`hf_hub_download` at `model_id` and `revision`), mapped with diffusers' own `_get_task_class(AUTO_TEXT2IMAGE_PIPELINES_MAPPING, ...)`. That function is private. If it can't be imported, an `ImportError` names the installed diffusers version.
+  - The class is cached on the instance once its negative-prompt checks pass. `_load` loads with that class's `from_pretrained`, not `AutoPipelineForText2Image`, so the fingerprinted class is the one that loads.
+  - Offline with `model_index.json` not cached (`LocalEntryNotFoundError`) raises `OSError` saying so. Other Hub errors pass through.
+  - The negative prompt is passed as `[negative_prompt] * len(batch)`, because SD 1.x/2.x raise `TypeError` for a `str` negative prompt next to a list of prompts. It is not passed at all when `None`, so pipelines without the parameter work.
+  - `_load` calls `show_float32_warning_once()` (step 3a #5) before loading.
+- **`models/__init__.py`:** the docstring lists `SDXLLightningGenerator` and `DiffusersGenerator` with their extra, next to the detector and extractor.
+- Tests: 146 → 162 (`TestDiffusersGenerator` in `test_generate.py`). They use fake pipeline classes, and monkeypatch `huggingface_hub.hf_hub_download` (serving a `model_index.json` from `tmp_path`) and `auto_pipeline._get_task_class` (fakes by name, the real mapping otherwise). transformers' lazy-module swap (step 3a note) doesn't apply: neither patched module is a transformers lazy module, and the tests assert that the patches take effect. They cover:
+  - config and runtime split; one `model_index.json` lookup across `config()` calls and `generate()`; the real mapping of `StableDiffusionXLPipeline`;
+  - `None`, `""` and a non-empty negative prompt giving three fingerprints; the execution device, batch size and offloading not entering it, and `generator_device` entering it;
+  - the three `ValueError`s: `guidance_scale <= 1` in `__init__` before any lookup, and no `negative_prompt` parameter or a `true_cfg_scale` parameter, both from `config()` and `generate()` before the weights load;
+  - the offline `OSError`, and the `ImportError` naming the diffusers version;
+  - one generator per image on `generator_device`, batches of `batch_size`, the `from_pretrained` arguments, and no `negative_prompt` argument when it is `None`;
+  - the float32 filter installed by `_load`, and an end-to-end `pipeline.generate` run with its manifest.
+- **New `scripts/diffusers_smoke.py`** (not part of pytest, like `sdxl_parity.py`). It runs the CS3 generator settings on 2 CS3 prompts × `--n` images, as a baseline run and a `negative_prompt="wheelchair, wheel"` run, and checks:
+  - `pipeline_class` and `negative_prompt` in each manifest;
+  - the same seeds in both runs, disjoint image IDs, and different pixels;
+  - the first baseline image against a separately loaded, plain `StableDiffusionXLPipeline` call with the same prompt and CUDA seed.
+- **GPU smoke run** (RTX 5080 Laptop, 16 GB, after the rebase, `--n 2`): all checks passed.
+  - The plain-diffusers reference matches bit for bit (max |diff| 0), and 4/4 negative images differ from their baselines.
+  - About 15 s per image at 50 steps and 1024×1024, including the load.
+  - One float32 line (AutoencoderKL) in the whole process.
+  - The first run downloaded SDXL base's fp16 UNet (about 5.1 GB), which wasn't cached: CS1's SDXL-Lightning run swaps in its own UNet, so it never fetched it. The first attempt failed when the connection broke mid-download. That was not a code problem; the retry resumed the download.
+  - Outputs went to a scratch folder outside the repo.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
