@@ -125,7 +125,9 @@ Case Study 5 (misalignment in synthetic ImageNet; paper §5.2, A.14, Table 8, Fi
   Classes: the four classes that Fig. 7 attributes to dreadlocks: 168 redbone, 795 ski, 796 ski mask, 877 turnstile (ImageNet-1K indices, from the file names of A.14's Fig. 26–33). Fig. 7 shows exactly these four, labelled "Identified through localization of dreadlocks and co-occurrence: dreadlocks ↔ beanie, mask, ski" (the label is in the figure image, not the caption).
     A.14's other four misaligned classes (17 jay, 97 drake, 345 ox, 513 cornet) aren't attributed to dreadlocks and are left out.
   Controls: 50 classes drawn from the StableImageNet classes other than all eight misaligned classes of A.14, so no misaligned class can be drawn as a control. random.Random(2024).sample(remaining, 50), where remaining is the list of their ImageNet-1K indices in ascending order. Seed 2024 is fixed here; the QA report records the drawn classes.
-  Output: for each of the four classes, how strongly dreadlocks and its co-occurrence with beanie, mask and ski separate it from the controls.
+  Output: for each of the four classes, how strongly dreadlocks and its co-occurrence with beanie, mask and ski separate it from the controls. Separation is defined as follows; the QA step may add other measures but must report these:
+    - P(dreadlocks | class) and P(dreadlocks, x | class) for x in {beanie, mask, ski}: the fraction of the class's images that contain dreadlocks, and both dreadlocks and x (denominator="images", as in concept_frequency_by_prompt and the joint cooccurrence_matrix restricted to the class's prompt).
+    - Each value is reported with the class's rank among the 50 controls: the number of controls whose value is at or above the class's value (0 = above every control).
 
 
 ROADMAP

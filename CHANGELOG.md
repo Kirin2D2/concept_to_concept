@@ -381,7 +381,7 @@ Branch `spec/v0.2-cs3-model` off `origin/main` (`8d0df73`, PR #5 merged). Docs o
     - The indices come from the file names of A.14's Fig. 26–33 (e.g. `795_ski.png`). A.14 shows "all 100 images for the misaligned classes" there, one class per figure.
     - A.14's other four misaligned classes (17 jay, 97 drake, 345 ox, 513 cornet) aren't attributed to dreadlocks and are left out.
   - 50 controls are drawn with `random.Random(2024).sample(...)` over the sorted ImageNet-1K indices of the classes outside all eight misaligned classes, so no misaligned class can be a control.
-  - The run reports, per class, how strongly dreadlocks and its co-occurrence with beanie, mask and ski separate it from the controls.
+  - The run reports, per class, how strongly dreadlocks and its co-occurrence with beanie, mask and ski separate it from the controls. Separation is defined as P(dreadlocks | class) and P(dreadlocks, x | class) for x in {beanie, mask, ski}, over the class's images. Each value is reported with the class's rank among the 50 controls: the number of controls at or above it. The QA step may add other measures but must report these.
 - **Recorded from the meeting:**
   - The author confirmed our support, confidence and lift definitions (roadmap step 1 note).
   - The author left the remaining CS1 questions (cs1_report.md §7) to our judgement.
