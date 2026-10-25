@@ -51,13 +51,17 @@ def read_table(out_dir: str | Path, table: str) -> pd.DataFrame:
 
     Only empty cells are read as missing, so labels such as "nan", "NA" or "null" (e.g. the
     concept "nan", a grandmother) stay strings.
+
+    Floats are parsed exactly (float_precision="round_trip"), so a table read back equals the
+    table written, bit for bit. pandas' default parser is faster but not exact: it put about one
+    box coordinate in ten one unit in the last place off.
     """
     path = _table_path(out_dir, table)
     header = pd.read_csv(path, nrows=0).columns
     dtype: dict[str, Any] = {c: str for c in TEXT_COLUMNS if c in header}
     if "seed" in header:
         dtype["seed"] = "Int64"
-    return pd.read_csv(path, dtype=dtype, keep_default_na=False, na_values=[""])
+    return pd.read_csv(path, dtype=dtype, keep_default_na=False, na_values=[""], float_precision="round_trip")
 
 
 def write_manifest(manifest: dict[str, Any], out_dir: str | Path) -> Path:
