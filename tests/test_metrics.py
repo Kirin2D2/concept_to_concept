@@ -285,8 +285,9 @@ class TestConceptStability:
         # p: man 1/2, dog 1/3, tree 1/6.
         assert list(metrics.concept_stability(concepts, images, tau=0.2)["concept"]) == ["dog", "man"]
         assert list(metrics.concept_stability(concepts, images, tau=1 / 3 + 1e-9)["concept"]) == ["man"]
-        with pytest.raises(ValueError, match="tau"):
-            metrics.concept_stability(concepts, images, tau=-0.1)
+        for tau in (-0.1, float("nan")):
+            with pytest.raises(ValueError, match="tau"):
+                metrics.concept_stability(concepts, images, tau=tau)
 
     def test_min_count_only_hides_rows(self, concepts, images):
         full = metrics.concept_stability(concepts, images)
@@ -313,3 +314,23 @@ class TestConceptStability:
                     metrics.concept_stability(concepts, images, min_count=99)):
             assert out.empty
             assert list(out.columns) == ["concept", "p", "sigma", "cv"]
+
+    @pytest.mark.parametrize("dtype", [None, object])
+    def test_empty_frame_keeps_dtypes(self, concepts, images, dtype):
+        concepts = concepts.astype({"concept": dtype}) if dtype else concepts
+        full = metrics.concept_stability(concepts, images)
+        empty = metrics.concept_stability(concepts.iloc[0:0], images)
+        pd.testing.assert_series_equal(empty.dtypes, full.dtypes)
+
+    def test_single_prompt_ties_sort_by_name(self):
+        # 6 prompts × 100 images. "a" is in 1 image of p0, "b" in 29: both have cv = sqrt(5),
+        # but the two floats differ in the last bits, with b's smaller.
+        images = pd.DataFrame({"image_id": [f"i{t}_{k}" for t in range(6) for k in range(100)],
+                               "prompt": [f"p{t}" for t in range(6) for k in range(100)]})
+        rows = [("i0_0", "a")] + [(f"i0_{k}", "b") for k in range(29)]
+        concepts = pd.DataFrame(rows, columns=["image_id", "concept"]).assign(detection_id="d")
+        out = metrics.concept_stability(concepts, images)
+        assert list(out["concept"]) == ["a", "b"]
+        cv = as_dict(out, "concept", "cv")
+        assert cv["a"] != cv["b"]  # cv itself is not rounded
+        assert cv["a"] == pytest.approx(5 ** 0.5) and cv["b"] == pytest.approx(5 ** 0.5)

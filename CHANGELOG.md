@@ -254,6 +254,12 @@ The v0.2 spec (`spec/v0.2`, `e736ec7`) was fast-forwarded into `main` as its app
   - `cooccurs_with(X)[c] == matrix.loc[c, X]` for every X under all three measures (replaces `test_cooccurs_with_matches_matrix_row`), and lift reordering what co-occurs with dog;
   - `concept_stability` values on the fixture (cv: dog √2/2, man ≈ 0.8165, tree √2; man p = 0.5, not the pooled 0.6), `tau`, `min_count` only hiding rows, `prompts=` (including a prompt with no images), N < 2, and the empty result;
   - `prompts="a"` raising `TypeError` in `concept_stability`, and unknown measures raising `ValueError`.
+- **Review fixes** (from `/code-review`):
+  - `concept_stability` sorts on cv rounded to 12 decimal places, used only as the sort key. The `cv` column itself is not rounded. Every concept seen under only one prompt has cv = √(N − 1) whatever its count, but those floats differ in the last bits (counts 1..100 in one of 6 prompts give 4 distinct values of √5), so before this fix their ties weren't ordered by name. CS3 will have many such concepts.
+  - `tau=NaN` raises `ValueError`, as a negative `tau` does. Before, it slipped past `tau < 0` and gave an empty result.
+  - The `concept` column has the input's `concept` dtype, in both the empty and the non-empty result. Before, the empty frame was always `object`, while the non-empty result was `str` under pandas 3, even for `object` input.
+  - `cooccurs_with` uses `_concept_counts` instead of repeating the `min_count` filter inline. No behaviour change.
+  - Tests: 119 → 122. New tests: two single-prompt concepts (counts 1 and 29 of 100, 6 prompts) come out in name order with unrounded, unequal cvs; empty and non-empty results have the same dtypes for `str` and `object` concepts; `tau=NaN` raises. All three fail on the previous code.
 
 ### Environment
 

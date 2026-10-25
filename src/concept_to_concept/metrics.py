@@ -243,8 +243,8 @@ def cooccurs_with(
     if with_x.empty:
         raise ValueError(f"concept {concept!r} does not appear in any image")
 
-    all_counts = pairs["concept"].value_counts()
-    keep = all_counts[all_counts >= min_count].index
+    all_counts = _concept_counts(pairs, 1)
+    keep = _concept_counts(pairs, min_count).index
     others = pairs[pairs["image_id"].isin(with_x) & (pairs["concept"] != concept) & pairs["concept"].isin(keep)]
     counts = others["concept"].value_counts()
     if measure == "conditional":
@@ -325,7 +325,7 @@ def concept_stability(
     Raises ValueError if tau < 0, or if fewer than 2 prompts have images after the prompts
     restriction.
     """
-    if tau < 0:
+    if not tau >= 0:  # also rejects NaN
         raise ValueError(f"tau must be >= 0, got {tau!r}")
     concepts, images = _restrict(concepts, images, prompts, strict)
     n_images = images.groupby("prompt").size()
@@ -333,8 +333,11 @@ def concept_stability(
         raise ValueError(f"concept_stability needs at least 2 prompts with images, got {len(n_images)}")
 
     pairs = _image_concept_pairs(concepts).merge(images[["image_id", "prompt"]], on="image_id")
+    concept_dtype = concepts["concept"].dtype
     if pairs.empty:
-        return pd.DataFrame({"concept": pd.Series(dtype=object), **{c: pd.Series(dtype=float) for c in ("p", "sigma", "cv")}})
+        return pd.DataFrame(
+            {"concept": pd.Series(dtype=concept_dtype), **{c: pd.Series(dtype=float) for c in ("p", "sigma", "cv")}}
+        )
 
     # A groupby count has rows only for (prompt, concept) pairs that occur; zero-fill the rest
     # so that every prompt contributes to the mean and the variance.
@@ -344,7 +347,11 @@ def concept_stability(
 
     p = freq.mean()
     sigma = freq.std(ddof=0)
-    out = pd.DataFrame({"concept": p.index, "p": p.to_numpy(), "sigma": sigma.to_numpy()})
+    out = pd.DataFrame({"concept": p.index.astype(concept_dtype), "p": p.to_numpy(), "sigma": sigma.to_numpy()})
     out["cv"] = out["sigma"] / out["p"]
     out = out[(out["p"] > tau) & out["concept"].isin(_concept_counts(pairs, min_count).index)]
-    return out.sort_values(["cv", "concept"]).reset_index(drop=True)
+
+    # Equal cvs can differ in the last bits (a concept seen under one prompt has cv = sqrt(N - 1)
+    # whatever its count), so sort on a rounded copy for ties to fall back to concept name.
+    out = out.assign(_cv=out["cv"].round(12)).sort_values(["_cv", "concept"])
+    return out.drop(columns="_cv").reset_index(drop=True)
