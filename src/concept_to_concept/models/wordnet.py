@@ -1,6 +1,6 @@
-"""WordNet ConceptExtractor: the interim v1 Filter + Clean stage.
+"""WordNet ConceptExtractor: the v1 Filter + Clean stage and the v1.0 default.
 
-Interim: a spaCy extractor replaces it before any public release, so it is kept minimal.
+A spaCy extractor is planned for v2 (project_overview.md, ROADMAP).
 
 Needs `pip install concept_to_concept[wordnet]` (nltk). The WordNet data is downloaded on
 first use if it is missing, never at import time.
@@ -54,7 +54,7 @@ DEFAULT_STOP_WORDS = frozenset(
         "both", "few", "many", "several",
         # positions. "top" is left out: it is also a garment ("tank top", "crop top"), and
         # stopping it turned those into "tank" and "crop". A positional "top" ("top of the
-        # image") now passes through; a known cost of this interim extractor.
+        # image") now passes through; a known cost of this extractor.
         "area", "bottom", "center", "centre", "foreground", "front", "left", "middle",
         "right", "side",
     }

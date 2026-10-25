@@ -307,6 +307,10 @@ Branch `feat/v0.2-qa-fixes` off `origin/main` (`185049f`, PR #2 merged). One com
     - null outside a checkout and without git.
 
     Removing the `ls-files` guard or `--untracked-files=no` makes the throwaway-repo test fail.
+- **"Interim" wording removed** (WordNet is the v1 extractor; see the v0.2 spec entry):
+  - The `models/wordnet.py` module docstring now reads "the v1 Filter + Clean stage and the v1.0 default". The sentence saying a spaCy extractor replaces it before any public release is replaced by "A spaCy extractor is planned for v2".
+  - The comment on "top" in `DEFAULT_STOP_WORDS` and the comment in `tests/test_wordnet.py` `test_stop_words` say "a known cost of this/the extractor".
+  - No code change. Tests: 146, all passing.
 
 ### Environment
 
