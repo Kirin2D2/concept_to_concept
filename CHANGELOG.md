@@ -455,6 +455,30 @@ Branch `fix/florence2-use-fast` off `origin/main` (`9009a06`). Found while re-ex
   - Before the reader fix: **0/18 images identical.** Captions, labels, counts (162 detections) and order all matched; every difference was one unit in the last place of a box coordinate, from `read_table`.
   - After the reader fix: **18/18 images identical**, every box bit for bit. The current detector reproduces the v0.1.0 detections exactly.
 
+### v0.2 step 5: examples/demo.ipynb renamed to examples/cs1.ipynb, re-executed
+
+Branch `feat/v0.2-cs1-notebook` off `origin/main` (`9009a06`), brought up to `f5596fd` (PR #8, the Florence-2 and `read_table` fixes, merged) before the final execution.
+
+- **Renamed `examples/demo.ipynb` to `examples/cs1.ipynb`** (`git mv`). The title is now "concept_to_concept: Case Study 1". Older CHANGELOG entries still say `demo.ipynb` and are not rewritten. `project_overview.md`'s v0.1 list notes the rename.
+- **Data folders.** The step 3b folder (`c2c-qa-runs/cs1-wordnet-reextract`) holds only concepts, the manifest, timings and the analysis. It has no images, image files, detections or captions, so the notebook reads from two folders, both only read:
+  - `RUN_DIR` stays the original QA run, for images, image files, detections and captions.
+  - New `REEXTRACT_DIR` (the step 3b folder) supplies the concepts: `concepts.csv` (any_noun) and `tangible/concepts.csv`.
+  - §1 shows the 3b manifest alone. Its `generator` and `detector` entries are identical to the QA run's (checked), and only its extractor entries differ. The text says so.
+- **Concepts are read, not re-extracted.** Cell 14 reads them from `REEXTRACT_DIR`. It also re-extracts in memory with the current `WordNetExtractor` and asserts that both filters give the same tables, so the outputs are tied to current code. The check passes. Its `assert_frame_equal` has a default tolerance, so the one-ulp box values those concepts files carry (see the fixes entry above) don't affect it.
+- **Stale text updated:**
+  - WordNet is no longer "interim". The spaCy / build-step note now says a spaCy extractor is planned for v2, with CS1 re-run against this WordNet baseline. The "Interim" paragraph in §4 is now "A known cost".
+  - The GPU run date and hardware: 2026-10-25, NVIDIA GeForce RTX 5080 Laptop GPU.
+  - §3a notes that the current detector's fingerprint differs from the QA run's (`use_fast`, since then also `tokenizer_use_fast`), so its detection IDs differ while the detections are the same.
+  - §3b and §9 say the concepts are the re-extracted ones. §9 notes that the re-extraction changed no verdict (`cs1_report.md` §9).
+  - The §7 questions are headed as put to the paper's author, who left them to our judgement (v0.2 spec).
+- **Executed with `RUN_GPU=True`, then set back to `False`**, so every committed output comes from current code (`f5596fd` plus this branch's edits).
+  - Executed with `python -m nbconvert --execute --inplace`, because Windows Application Control now blocks the `jupyter nbconvert` launcher. The kernel ran with `PYTHONPATH` set to this worktree's `src` (checked: the package imported from this worktree, not the editable install of another one).
+  - **First attempt, before PR #8:** cell 3a gave correct captions but no detections. That led to the Florence-2 fix (entry above). Nothing was committed from that attempt.
+  - **Cell 3a now matches the QA run.** Detections per image are 13 / 12 / 10, as in `detections.csv`, and the first image's 13 rows (labels and boxes, as displayed to 1 decimal) are identical to the QA run's. The exact float comparison is `scripts/detector_regression.py` (18/18 in the entry above).
+  - §2a's manifest output shows `git_commit` `f5596fd` with `git_dirty: true`: the notebook edits were uncommitted while it ran.
+  - §2b needs the old pipeline's images under `_pending_deletion/` (gitignored), which exist only in the main checkout. A first execution in this worktree skipped 2b. For the final execution, a temporary directory junction `_pending_deletion` pointed to the main checkout's folder. It was removed afterwards and nothing of it is committed. 2b ran: 32 input rows → 31 images, with the duplicate-content warning as before.
+  - Neither run folder was modified (no file in either changed during the session), and no local path appears in the outputs.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
