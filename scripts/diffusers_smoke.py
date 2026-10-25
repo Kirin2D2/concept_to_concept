@@ -18,6 +18,7 @@ OUT_DIR must not already hold the runs.
 from __future__ import annotations
 
 import argparse
+import gc
 import sys
 import time
 from pathlib import Path
@@ -51,6 +52,7 @@ def run(out_dir: Path, n: int, negative_prompt: str | None):
     seconds = (time.perf_counter() - start) / len(images)
     print(f"{out_dir.name}: {len(images)} images, {seconds:.1f} s/image (including the load)")
     del generator
+    gc.collect()  # in case a reference cycle still holds the pipeline
     torch.cuda.empty_cache()
     return images
 

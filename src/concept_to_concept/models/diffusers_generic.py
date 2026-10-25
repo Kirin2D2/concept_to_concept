@@ -17,6 +17,8 @@ from typing import Any
 
 from PIL import Image
 
+from ._diffusers import show_float32_warning_once
+
 
 class DiffusersGenerator:
     """Generate images with any diffusers text-to-image model on the Hugging Face Hub.
@@ -120,6 +122,7 @@ class DiffusersGenerator:
             return
         import torch
 
+        show_float32_warning_once()  # before the first cast below
         pipe = self._pipeline_class().from_pretrained(
             self.model_id,
             revision=self.revision,
