@@ -51,6 +51,10 @@ class Florence2Detector:
     phrase box. task="<OD>" or "<DENSE_REGION_CAPTION>" runs a single pass.
     Florence-2 gives no confidence scores, so score is always None.
 
+    use_fast picks the image processor. It is pinned to False (the slow processor, which
+    v0.1.0 also used) and fingerprinted, because transformers warns that its default will
+    change to the fast one, which gives slightly different outputs.
+
     The model loads on the first call to detect().
     """
 
@@ -64,6 +68,7 @@ class Florence2Detector:
         dtype: str | None = None,
         num_beams: int = 3,
         max_new_tokens: int = 1024,
+        use_fast: bool = False,
         device: str | None = None,
         batch_size: int = 1,
     ):
@@ -79,6 +84,7 @@ class Florence2Detector:
         self.dtype = dtype or ("float16" if self.device.startswith("cuda") else "float32")
         self.num_beams = num_beams
         self.max_new_tokens = max_new_tokens
+        self.use_fast = use_fast
         self.batch_size = batch_size
         self._model = None
         self._processor = None
@@ -91,6 +97,7 @@ class Florence2Detector:
             "dtype": self.dtype,
             "num_beams": self.num_beams,
             "max_new_tokens": self.max_new_tokens,
+            "use_fast": self.use_fast,
         }
 
     def runtime_config(self) -> dict[str, Any]:
@@ -110,7 +117,9 @@ class Florence2Detector:
             .to(self.device)
             .eval()
         )
-        self._processor = Florence2Processor.from_pretrained(self.model_id, revision=self.revision)
+        self._processor = Florence2Processor.from_pretrained(
+            self.model_id, revision=self.revision, use_fast=self.use_fast
+        )
         _use_float_coordinates(self._processor.post_processor)
 
     def _run(self, images: list[Image.Image], task: str, texts: list[str] | None = None) -> list[Any]:

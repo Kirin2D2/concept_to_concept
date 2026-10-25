@@ -287,6 +287,10 @@ Branch `feat/v0.2-qa-fixes` off `origin/main` (`185049f`, PR #2 merged). One com
   - In diffusers 0.39, `ModelMixin.to()` warns on every dtype cast, even with an empty module list. The SDXL pipeline casts its VAE up and back for each image, hence two per image.
   - `SDXLLightningGenerator._load` calls it before its first cast. `DiffusersGenerator` (step 4) will too.
   - Tests: 136 → 138 (`tests/test_diffusers.py`): repeated, interleaved and unrelated messages through the filter, and four casts of a tiny real `AutoencoderKL` built from its config (no download) giving one warning. The same four casts give four warnings without the helper.
+- **#6, Florence-2 `use_fast`:** new `Florence2Detector` parameter `use_fast: bool = False` (after `max_new_tokens`), passed to `Florence2Processor.from_pretrained` and included in `config()`. **This changes `Florence2Detector`'s fingerprint, so `detection_id`s from v0.2 onward differ from v0.1.0 runs, even though detections are the same.**
+  - Checked first in the installed transformers 4.57.6: `Florence2Processor` passes `use_fast` through to `AutoImageProcessor`. Unset (v0.1.0) and `False` both load `CLIPImageProcessor`, and `True` loads `CLIPImageProcessorFast`. Only the unset call prints transformers' "`use_fast` is unset" warning. So `False` keeps v0.1.0's processor and silences that warning.
+  - Tests: 138 → 140. `use_fast` is `False` in `config()` and changes the fingerprint. `_load`, with fake transformers classes, passes `use_fast` to the processor.
+  - Test note: the test resolves `transformers.Florence2Processor` before monkeypatching. transformers' first lookup of a lazy name replaces `sys.modules["transformers"]`, and `monkeypatch.setattr` does that lookup itself, so without this the patch went to a module object `_load` no longer imports from.
 
 ### Environment
 
