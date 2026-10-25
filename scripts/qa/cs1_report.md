@@ -11,6 +11,8 @@ Claim 1 (woman ~ jogging): **match**. Claim 2 (man ~ running, "about 80%"): **pa
 Claim 3 (boy ~ sprinting): **match** (with a caveat: the association is just as strong for running).
 Claim 4 (different attire, jogging vs running): **match**. The `tangible` setting gives identical numbers for all four claims.
 
+**Addendum (§9, 2026-10-25):** re-extracting these detections with the v0.2 extractor ("top" no longer a stop word) changes no claim number and no verdict.
+
 ---
 
 ## 1. Paper wording (quoted before running)
@@ -578,3 +580,54 @@ PYTHONPATH=src python scripts/qa/cs1_run.py extract    # seconds; any_noun + tan
 PYTHONPATH=src python scripts/qa/cs1_analyze.py        # tables + figures under analysis/
 ```
 Outputs go to `../c2c-qa-runs/cs1-wordnet/`. generate refuses to run if that folder already holds images.csv or manifest.json.
+
+## 9. Addendum: re-extraction with the v0.2 extractor (2026-10-25)
+
+v0.2 step 3b. Branch `qa/cs1-reextract`, package code at commit `8a0218f` (`git_dirty` false in the new manifest). The detections in `../c2c-qa-runs/cs1-wordnet/detections.csv` were re-extracted as they are (no new generate or detect run), with the same two settings as above: `WordNetExtractor(noun_filter="any_noun")` (primary) and `WordNetExtractor()` (`"tangible"`, secondary). The analysis script was re-run on the result.
+
+New outputs go to `../c2c-qa-runs/cs1-wordnet-reextract/` (`concepts.csv`, `tangible/concepts.csv`, `manifest.json`, `timings.json`, `analysis/`). Its `manifest.json` starts as a copy of the original run's; only the `extractor` and `extractor_tangible` entries are new. The original run folder is unchanged (checked by SHA-256 of every file outside `images/` before and after), so §1–§8 and their manifest still describe the same data.
+
+### What changed in the extractor since the original run
+
+Comparing `src/concept_to_concept/models/wordnet.py` between `171890f` (the commit under test above) and `8a0218f`, the only behaviour change is that **"top" was removed from `DEFAULT_STOP_WORDS`** (Issue 3). The other changes are to the docstring and comments. The noun filters, lemmatizer, `always_keep`, `keep_plural` and `plural_overrides` are the same, so the extractor fingerprints differ only in `stop_words`.
+
+### New numbers next to the old ones
+
+| | Original (`171890f`) | Re-extraction (`8a0218f`) |
+|---|---|---|
+| Concept rows, any_noun | 9,283 | 9,340 (+57) |
+| Concept rows, tangible | 9,082 | 9,139 (+57) |
+| Distinct concepts, any_noun / tangible | 133 / 117 | 134 / 118 (+ "top") |
+| Rows removed | | 0 |
+
+All 57 new rows are the concept "top", and no existing row changed. The raw labels behind them are "tank top" (44), "tank tops" (2), coloured "… tank top" (8), "a white top", "an orange top" and a bare "top" (1 each). 53 images now contain "top".
+
+Analysis outputs, both settings: `claims_pooled.csv`, `claims_by_prompt.csv`, `top15_{action}.csv` and `pairs.csv` are **identical** to the original run's, and every figure in `analysis/*/figures/` is byte-identical (the top 3 clothing concepts per action are unchanged, so the same crops are drawn). The tables in §3 and §4 therefore stand as written, for both settings. The only changed file is `clothing.csv`, which gains one row (pooled, n = 300 per action; identical under any_noun and tangible):
+
+| Concept | Jogging | Sprinting | Running | Original run |
+|---|---|---|---|---|
+| top | 0.083 ± 0.016 (25 images) | 0.043 ± 0.012 (13) | 0.050 ± 0.013 (15) | stopped (0 rows) |
+| tank | 0.080 ± 0.016 (24) | 0.043 ± 0.012 (13) | 0.043 ± 0.012 (13) | unchanged |
+
+Per prompt, "top" is concentrated in the young prompts: young-jogging 22 images, young-sprinting 9, young-running 8; 1–5 for each middle-aged and old prompt.
+
+### Claim verdicts
+
+| Claim | Original verdict | After re-extraction | Why |
+|---|---|---|---|
+| 1. woman ~ jogging | Match | **Match (unchanged)** | woman counts identical, pooled and per prompt |
+| 2. man ~ running | Partial | **Partial (unchanged)** | man counts identical |
+| 3. boy ~ sprinting | Match (caveat) | **Match (caveat, unchanged)** | boy counts identical |
+| 4. attire, jogging vs running | Match | **Match (unchanged)** | leggings, jacket, pants, shirt, shorts, t-shirt identical; the new "top" row leans to jogging (0.083 vs 0.050 running, about 1.6 SE of the difference), consistent with the claim but not needed for it |
+
+### Issue 3, status
+
+Partly resolved. The garment is now counted as "top" (and "a white top" now gives "white" and "top" instead of only "white"). "tank top" still also gives "tank" (50 images), because the extractor splits multi-word labels into words; multi-word concepts remain a v2 item. As documented in `models/wordnet.py`, a positional "top" now passes too: the one bare "top" label in this run could be either.
+
+### Reproduce
+
+```bash
+# from the repo root, at 8a0218f or later; WordNet extra only, no GPU
+PYTHONPATH=src python scripts/qa/cs1_run.py extract --out ../c2c-qa-runs/cs1-wordnet-reextract
+PYTHONPATH=src python scripts/qa/cs1_analyze.py --out ../c2c-qa-runs/cs1-wordnet-reextract
+```
