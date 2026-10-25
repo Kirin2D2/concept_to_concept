@@ -139,7 +139,7 @@ v0.1 (done; tag v0.1.0-wordnet = 171890f, main = 45799f0)
   2. Florence-2 detector, WordNet extractor, pipeline detect/extract.
   3. SDXL-Lightning generator, pipeline generate / images_from_files, manifest.json.
   4. viz (plot_concept).
-  Case Study 1 QA baseline (scripts/qa/cs1_report.md), "top" stop-word fix, examples/demo.ipynb.
+  Case Study 1 QA baseline (scripts/qa/cs1_report.md), "top" stop-word fix, examples/demo.ipynb (renamed examples/cs1.ipynb in v0.2 step 5).
 
 v0.2: Case Study 3 with the WordNet extractor. Implementation order after the v0.2 spec is approved:
   1. Metrics and tests: measure= for cooccurrence_matrix and cooccurs_with, concept_stability (functions_spec.md 3, 4, 6). The metrics.py docstrings carry the note that the paper names support, confidence and lift but gives no formulas. The paper's author has since confirmed these definitions.
