@@ -172,7 +172,8 @@ Co-occurrence measures (functions 3 and 4):
    prompt strings are pooled, as elsewhere. A prompt listed in `prompts` that has no images does
    not count toward N. N < 2 raises ValueError.
    min_count only hides rows (n(c) counted across all restricted images); it never changes p or
-   sigma. The vocabulary comes from `concepts`, so p > 0 and cv is defined for every row.
+   sigma. The vocabulary is the concepts present in the images that remain after the prompts
+   restriction, so p > 0 and cv is defined for every row.
    For stability within a group of prompts (e.g. per action, Fig. 11), restrict with prompts=.
 
 viz.plot_concept(examples, mode="crop", ncols=5, show_prompt=True, image_root=None,

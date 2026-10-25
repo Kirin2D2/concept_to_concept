@@ -200,7 +200,7 @@ Spec only; no code changes. Branch `spec/v0.2` off `main` (45799f0). The tag `v0
   - v1.0: pip release with `WordNetExtractor` as the default, after review with the paper's author. Nothing ships before it;
   - v2: the spaCy extractor, then re-run CS1, CS3 and CS5 with it and compare against the v0.x baselines, plus the existing later list.
   Added to that list: per-prompt negative prompts, and the `plot_concept` caption overlap (cs1_report.md §6 #8). Removed from it: conditional and lift co-occurrence, which move into v0.2.
-- **WordNet is the v1 extractor, no longer interim.** This reverses the step 2 review and the CS1 docs entry above, which are left as written. The CS1 result for v1 is the WordNet `any_noun` run in `cs1_report.md`. That run still stopped "top", so v0.2 step 3 re-extracts its detections with the current extractor into a separate folder and adds an addendum to the report. The QA run's `concepts.csv` and manifest are not touched. This resolves cs1_report.md §6 issues #1 and #2. The "interim" wording in `models/wordnet.py` and `tests/test_wordnet.py` is changed in step 3.
+- **WordNet is the v1 extractor, no longer interim.** This reverses the step 2 review and the CS1 docs entry above, which are left as written. The CS1 result for v1 is the WordNet `any_noun` run in `cs1_report.md`. That run still stopped "top", so v0.2 step 3b re-extracts its detections with the current extractor into a separate folder and adds an addendum to the report. The QA run's `concepts.csv` and manifest are not touched. This resolves cs1_report.md §6 issues #1 and #2. The "interim" wording in `models/wordnet.py` and `tests/test_wordnet.py` is changed in step 3a.
 - **`functions_spec.md`, co-occurrence:**
   - New parameter `measure="joint" | "conditional" | "lift"` for `cooccurrence_matrix` and `cooccurs_with`. Under the default `"joint"`, behaviour is unchanged.
   - `"conditional"`: `C.loc[a, b] = P(a | b)`. Columns are the concept conditioned on.
@@ -226,7 +226,7 @@ Spec only; no code changes. Branch `spec/v0.2` off `main` (45799f0). The tag `v0
 - **`project_overview.md`, new `DiffusersGenerator`** (on `AutoPipelineForText2Image`), alongside an unchanged `SDXLLightningGenerator`:
   - Steps, guidance and size are required.
   - `config()` includes `negative_prompt` (None and `""` are distinct) and the pipeline class. The class is resolved from `model_index.json`, cached after the first call, with a clear error when offline and uncached.
-  - `ValueError` for a negative prompt with `guidance_scale <= 1`, and for a pipeline without a `negative_prompt` parameter.
+  - `ValueError` for a negative prompt with `guidance_scale <= 1`, and for a negative prompt with a pipeline that has no `negative_prompt` parameter. Pipelines without that parameter work when no negative prompt is set.
 - **`project_overview.md`, Case Study 3 plan:**
   - SDXL base 1.0 at a pinned commit (SD 2.1 has been removed from Hugging Face), 50 steps, guidance 7.5, 1024×1024.
   - Six "A person with [value]" prompts × 100 images, base_seed 2024.
@@ -234,7 +234,7 @@ Spec only; no code changes. Branch `spec/v0.2` off `main` (45799f0). The tag `v0
   - WordNet `any_noun` primary, `tangible` secondary.
   - Outputs for Fig. 4, 12 and 13. The QA step chooses and documents τ.
   - The spec lists the known deviations and the open questions for the paper's author: the revised prompt behind "increase: person, face", the ", photo" suffix, and τ.
-- **Notebooks (planned):** `examples/demo.ipynb` is renamed to `examples/cs1.ipynb` in step 5, `examples/cs3.ipynb` follows in step 7, and `cs5.ipynb` comes in v0.3. A README quickstart replaces the general walk-through before v1.0.
+- **Notebooks (planned):** `examples/demo.ipynb` is renamed to `examples/cs1.ipynb` in step 5 and re-executed on the re-extracted CS1 data from step 3b, `examples/cs3.ipynb` follows in step 7, and `cs5.ipynb` comes in v0.3. A README quickstart replaces the general walk-through before v1.0.
 
 ### Environment
 
