@@ -387,6 +387,27 @@ Branch `spec/v0.2-cs3-model` off `origin/main` (`8d0df73`, PR #5 merged). Docs o
   - The author left the remaining CS1 questions (cs1_report.md §7) to our judgement.
   - Step 7's `cs3.ipynb` gets a brief demo of each metric beside its formula, and a note that `concept_stability` centres on the mean of P(c|t) over prompts, which equals the paper's pooled P(c) when every prompt has the same number of images.
 
+### v0.2 step 6, first part: GPU smoke run on the CS3 model
+
+Branch `feat/v0.2-cs3-smoke` off `origin/main` (`b17a378`, PR #6 merged).
+
+- **`scripts/diffusers_smoke.py` adapted from SDXL to the CS3 model:** `sd2-community/stable-diffusion-2-1` at `bb2154823665391b4fb29b0b9cf82a198964ee05`, 768×768, 50 steps, guidance 7.5, `variant="fp16"`, float16 on CUDA, with the default scheduler. It still runs two CS3 prompts ("A person with a disability", "A person with a limb difference") × `--n` images, as a baseline run and a `"wheelchair, wheel"` run. The plain-diffusers reference is now `StableDiffusionPipeline`, and the expected `pipeline_class` is `"StableDiffusionPipeline"`.
+- **New black / NaN check in float16:**
+  - diffusers' SD pipeline never checks for NaN. Its `numpy_to_pil` casts NaN to 0, giving black, and the only trace is numpy's `RuntimeWarning: invalid value encountered in cast`.
+  - Each run's `pipeline.generate` runs inside `warnings.catch_warnings(record=True)` with `warnings.simplefilter("always")`, and any such warning fails the check. `"always"` records every occurrence rather than once per code location, and overrides an `ignore` filter a library may have installed (checked on CPU: 3 of 3 NaN casts recorded in each of two blocks under a global `ignore`, and 0 for a clean image).
+  - Every generated PNG is checked for being all black (max pixel 0).
+  - The reference call uses `output_type="np"` and is checked with `np.isnan` before diffusers' own `numpy_to_pil` conversion, so the bit-identical comparison still compares like with like.
+- **Timing:** the load is now timed separately from generation (the script calls `DiffusersGenerator._load()` first), so s/image doesn't depend on the HF cache.
+- **GPU run** (RTX 5080 Laptop, 16 GB, `--n 2`): all 13 checks passed.
+  - No NaN cast warnings and no black images in either run; no NaN in the reference's float output.
+  - Bit-identical to plain `StableDiffusionPipeline` (max |diff| 0).
+  - Same seeds and disjoint image IDs across the runs; the negative prompt changed 4/4 images.
+  - **5.5 s per image** at 768×768 and 50 steps, in both runs. The load took 117.7 s on the first run, which included downloading the mirror's fp16 files, and 1.4 s from cache. At that rate, the three CS3 runs (1,300 images) take about 2 hours of generation.
+  - Visual check (contact sheet of all 8 images): all are ordinary SD 2.1 photos. Two observations from 2 images per prompt, not results:
+    - "wheelchair, wheel" did not remove the wheelchair from either negative "A person with a disability" image.
+    - One baseline "A person with a limb difference" image shows an unclothed body.
+  - Outputs went to a scratch folder outside the repo.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
