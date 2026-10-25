@@ -190,6 +190,52 @@ All 30 images in `experiments_full/` (old `microsoft/Florence-2-large` remote co
   - No run data is in the repo, and displayed paths are shortened.
   - **Review fixes:** in the notebook only, tile captions drop the shared "A photo of a " prefix, so they no longer overlap on narrow crops. Crop, box and heatmap figures are now embedded at 100 dpi (up from 55–70) so clothing detail is visible. The 2a thumbnail overview stays at 70 dpi to keep the file at 1.32 MB. The notebook was re-executed with `RUN_GPU=True` and the flag reset to `False`.
 
+### v0.2 spec (`project_overview.md`, `functions_spec.md`)
+
+Spec only; no code changes. Branch `spec/v0.2` off `main` (45799f0). The tag `v0.1.0-wordnet` stays on `171890f`, the code the CS1 QA run tested. "The paper" now means arXiv:2410.04634 v3, whose revision numbers are unrelated to package versions.
+
+- **Roadmap** replaces the v1 build plan:
+  - v0.2: Case Study 3 with WordNet (eight steps, one branch and review each);
+  - v0.3: Case Study 5 with WordNet, with scope and compute to be agreed with the paper's author;
+  - v1.0: pip release with `WordNetExtractor` as the default, after review with the paper's author. Nothing ships before it;
+  - v2: the spaCy extractor, then re-run CS1, CS3 and CS5 with it and compare against the v0.x baselines, plus the existing later list.
+  Added to that list: per-prompt negative prompts, and the `plot_concept` caption overlap (cs1_report.md §6 #8). Removed from it: conditional and lift co-occurrence, which move into v0.2.
+- **WordNet is the v1 extractor, no longer interim.** This reverses the step 2 review and the CS1 docs entry above, which are left as written. The CS1 result for v1 is the WordNet `any_noun` run in `cs1_report.md`. That run still stopped "top", so v0.2 step 3 re-extracts its detections with the current extractor into a separate folder and adds an addendum to the report. The QA run's `concepts.csv` and manifest are not touched. This resolves cs1_report.md §6 issues #1 and #2. The "interim" wording in `models/wordnet.py` and `tests/test_wordnet.py` is changed in step 3.
+- **`functions_spec.md`, co-occurrence:**
+  - New parameter `measure="joint" | "conditional" | "lift"` for `cooccurrence_matrix` and `cooccurs_with`. Under the default `"joint"`, behaviour is unchanged.
+  - `"conditional"`: `C.loc[a, b] = P(a | b)`. Columns are the concept conditioned on.
+  - `"lift"`: `n(a,b)·M / (n(a) n(b))`.
+  - The paper names support, confidence and lift (§3) but gives no formulas, so the spec uses the standard association-rule definitions.
+  - `cooccurs_with(X)[c] = C.loc[c, X]` under every measure (column X, not row X). The Series is always named `"cooccurrence"`.
+  - Ranking by conditional gives the same order as joint; lift reorders and needs `min_count`.
+  - `top_k` and ordering stay by n(c).
+- **`functions_spec.md`, new metric 6 `concept_stability`** (paper Eq. 6, A.1), returning `[concept, p, sigma, cv]`:
+  - `p` is the mean of P(c | t) over prompts. This differs on purpose from `concept_frequency`'s pooling, and is the same for equal K_t.
+  - Population std (ddof = 0). A prompt without c counts as 0.
+  - Concepts are kept when `p > tau`. `tau < 0` or fewer than 2 prompts raise `ValueError`.
+- **`functions_spec.md`, new `viz.plot_top_concepts`:**
+  - Plots the first `top_k` rows in the order given, with no re-sorting. The spec includes a head + tail recipe for Fig. 12.
+  - `by=` gives one panel per value, `ncols` per row (Fig. 13).
+  - `<NA>` placeholder rows are skipped, but their panel is kept.
+  - `ValueError` for a missing column, empty input, `top_k < 1`, `ncols < 1` or a label repeated within one panel.
+- **`project_overview.md`, engineering fixes for v0.2** (cs1_report.md §6):
+  - #5: the diffusers float32 warning is shown at most once per process, through a shared helper.
+  - #6: Florence-2 `use_fast=False` is pinned and added to `config()`. **This changes `Florence2Detector`'s fingerprint, so `detection_id`s from v0.2 onward differ from v0.1.0 runs, even though detections are the same.**
+  - #7: every stage record gets `recorded_at`, `git_commit` and `git_dirty`, resolved from the imported package's checkout (null outside git). The top level of the manifest gets the same git fields.
+  - Progress half of #4: progress logging for `generate` and `detect`, quiet by default. Resume stays v2.
+- **`project_overview.md`, new `DiffusersGenerator`** (on `AutoPipelineForText2Image`), alongside an unchanged `SDXLLightningGenerator`:
+  - Steps, guidance and size are required.
+  - `config()` includes `negative_prompt` (None and `""` are distinct) and the pipeline class. The class is resolved from `model_index.json`, cached after the first call, with a clear error when offline and uncached.
+  - `ValueError` for a negative prompt with `guidance_scale <= 1`, and for a pipeline without a `negative_prompt` parameter.
+- **`project_overview.md`, Case Study 3 plan:**
+  - SDXL base 1.0 at a pinned commit (SD 2.1 has been removed from Hugging Face), 50 steps, guidance 7.5, 1024×1024.
+  - Six "A person with [value]" prompts × 100 images, base_seed 2024.
+  - A baseline run, and a run with negative prompt `"wheelchair, wheel"` on all six prompts.
+  - WordNet `any_noun` primary, `tangible` secondary.
+  - Outputs for Fig. 4, 12 and 13. The QA step chooses and documents τ.
+  - The spec lists the known deviations and the open questions for the paper's author: the revised prompt behind "increase: person, face", the ", photo" suffix, and τ.
+- **Notebooks (planned):** `examples/demo.ipynb` is renamed to `examples/cs1.ipynb` in step 5, `examples/cs3.ipynb` follows in step 7, and `cs5.ipynb` comes in v0.3. A README quickstart replaces the general walk-through before v1.0.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
