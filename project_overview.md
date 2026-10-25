@@ -38,7 +38,7 @@ DiffusersGenerator (v0.2 step 4, models/diffusers_generic.py): a generic generat
   name = "diffusers". config(): model_id, revision, variant, dtype, num_inference_steps, guidance_scale, height, width, negative_prompt, generator_device and the resolved pipeline class.
   The pipeline class is needed before the weights load, because pipeline.generate computes the fingerprint before the first generate() call. config() reads _class_name from model_index.json (hf_hub_download at model_id and revision: a small, cached file) and maps it as AutoPipelineForText2Image does. The result is cached on the instance after the first call. If the machine is offline and model_index.json is not cached, it raises an error saying so.
   negative_prompt None and "" are recorded as different values. Whether they generate differently depends on the pipeline: SDXL (force_zeros_for_empty_prompt=True) uses zero negative embeddings for None and encodes the empty prompt for "". SD 1.x/2.x encode "" in both cases. In SDXL, negative_prompt_2 defaults to negative_prompt, so it reaches both text encoders.
-  Errors: ValueError in __init__ if negative_prompt is not None and guidance_scale <= 1. diffusers applies classifier-free guidance only when guidance_scale > 1, so the negative prompt would be ignored without warning. ValueError once the pipeline class is resolved (first config() or load, before the weights load) if negative_prompt is not None and the class's __call__ has no negative_prompt parameter. Pipelines without that parameter work when no negative prompt is set.
+  Errors: ValueError in __init__ if negative_prompt is not None and guidance_scale <= 1. diffusers applies classifier-free guidance only when guidance_scale > 1, so the negative prompt would be ignored without warning. ValueError once the pipeline class is resolved (first config() or load, before the weights load) if negative_prompt is not None and the class's __call__ has no negative_prompt parameter. Pipelines without that parameter work when no negative prompt is set. The same ValueError if negative_prompt is not None and __call__ has a true_cfg_scale parameter (Flux and others): there guidance_scale is distilled guidance, not classifier-free guidance, and the negative prompt is used only when true_cfg_scale > 1, which DiffusersGenerator does not set (v2).
   One negative prompt per generator, applied to every prompt. Per-prompt negative prompts are v2. To compare with and without a negative prompt, use two generators writing to two out_dirs.
 
 Dataset
@@ -159,6 +159,7 @@ v2 / LATER
 - transformers 5.x.
 - Detectors without boxes (BLIP-VQA etc.): nullable boxes, whole-image fallback in viz. GroundingDINO-style detectors that need a text vocabulary.
 - Per-prompt negative prompts for DiffusersGenerator.
+- true_cfg_scale for DiffusersGenerator, so pipelines such as Flux can use a negative prompt.
 - viz.plot_concept: tile captions overlap on narrow crops (cs1_report.md §6 #8).
 - Merge synonyms; multi-word concepts ("Eiffel tower"); hierarchical concepts ("shoe" and "boot" → "footwear").
 - Axes of variation as structured columns (age=young, action=jogging) to compute p(C|action=jogging). The images table already passes extra columns through.

@@ -1,4 +1,6 @@
+import json
 import logging
+import re
 import shutil
 import subprocess
 import warnings
@@ -337,3 +339,218 @@ class TestSDXLLightningConfig:
 
         assert fp(device="cuda:0") == fp(device="cuda:1")
         assert fp(device="cuda", generator_device="cpu") != fp(device="cuda")
+
+
+class FakeDiffusersPipeline:
+    """Stands in for a diffusers pipeline class: records loading and calls, makes 8x4 images."""
+
+    loaded = []
+
+    def __init__(self):
+        self.calls = []
+
+    @classmethod
+    def from_pretrained(cls, model_id, **kwargs):
+        FakeDiffusersPipeline.loaded.append((model_id, kwargs))
+        return cls()
+
+    def set_progress_bar_config(self, **kwargs):
+        pass
+
+    def to(self, device):
+        return self
+
+    def __call__(self, prompt, num_inference_steps, guidance_scale, height, width, generator, negative_prompt=None):
+        seeds = [g.initial_seed() for g in generator]
+        self.calls.append({"prompt": prompt, "steps": num_inference_steps, "guidance": guidance_scale,
+                           "size": (height, width), "negative_prompt": negative_prompt, "seeds": seeds,
+                           "generator_devices": [g.device.type for g in generator]})
+
+        class Output:
+            images = [Image.new("RGB", (8, 4), (s % 256, 0, 0)) for s in seeds]
+
+        return Output()
+
+
+class FakeNoNegativePipeline(FakeDiffusersPipeline):
+    def __call__(self, prompt, num_inference_steps, guidance_scale, height, width, generator):
+        return super().__call__(prompt, num_inference_steps, guidance_scale, height, width, generator)
+
+
+class FakeTrueCfgPipeline(FakeDiffusersPipeline):
+    def __call__(self, prompt, num_inference_steps, guidance_scale, height, width, generator,
+                 negative_prompt=None, true_cfg_scale=1.0):
+        return super().__call__(prompt, num_inference_steps, guidance_scale, height, width, generator, negative_prompt)
+
+
+class TestDiffusersGenerator:
+    """DiffusersGenerator against fake pipelines. model_index.json is served from tmp_path."""
+
+    FAKES = {cls.__name__: cls for cls in (FakeDiffusersPipeline, FakeNoNegativePipeline, FakeTrueCfgPipeline)}
+
+    @pytest.fixture(autouse=True)
+    def _hub(self, tmp_path, monkeypatch):
+        pytest.importorskip("torch")
+        pytest.importorskip("diffusers")
+        import huggingface_hub
+        from diffusers.pipelines import auto_pipeline
+
+        self.downloads = []
+        self.class_name = "FakeDiffusersPipeline"
+        monkeypatch.setattr(FakeDiffusersPipeline, "loaded", [])
+
+        def fake_download(repo_id, filename, revision=None):
+            self.downloads.append((repo_id, filename, revision))
+            path = tmp_path / "model_index.json"
+            path.write_text(json.dumps({"_class_name": self.class_name}))
+            return str(path)
+
+        real_get_task_class = auto_pipeline._get_task_class
+
+        def fake_get_task_class(mapping, name, *args, **kwargs):
+            return self.FAKES[name] if name in self.FAKES else real_get_task_class(mapping, name, *args, **kwargs)
+
+        monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_download)
+        monkeypatch.setattr(auto_pipeline, "_get_task_class", fake_get_task_class)
+
+    @staticmethod
+    def make(**kwargs):
+        from concept_to_concept.models.diffusers_generic import DiffusersGenerator
+
+        settings = dict(num_inference_steps=50, guidance_scale=7.5, height=64, width=32, device="cpu")
+        return DiffusersGenerator("org/model", **{**settings, **kwargs})
+
+    def test_satisfies_interface(self):
+        assert isinstance(self.make(), Generator)
+
+    def test_settings_are_keyword_only(self):
+        from concept_to_concept.models.diffusers_generic import DiffusersGenerator
+
+        with pytest.raises(TypeError):
+            DiffusersGenerator("org/model", "main", 50, 7.5, 64, 32)
+
+    def test_config_split(self):
+        g = self.make(revision="abc", variant="fp16", batch_size=4)
+        assert g.config() == {
+            "model_id": "org/model", "revision": "abc", "variant": "fp16", "dtype": "float32",
+            "num_inference_steps": 50, "guidance_scale": 7.5, "height": 64, "width": 32,
+            "negative_prompt": None, "generator_device": "cpu", "pipeline_class": "FakeDiffusersPipeline",
+        }
+        assert g.runtime_config() == {"device": "cpu", "batch_size": 4, "cpu_offload": False}
+        assert self.downloads == [("org/model", "model_index.json", "abc")]
+
+    def test_pipeline_class_resolved_once(self):
+        g = self.make()
+        g.config()
+        g.config()
+        g.generate("a cat", [1])
+        assert len(self.downloads) == 1
+
+    def test_sdxl_maps_to_sdxl_pipeline(self):
+        self.class_name = "StableDiffusionXLPipeline"
+        assert self.make().config()["pipeline_class"] == "StableDiffusionXLPipeline"
+
+    def test_negative_prompt_none_and_empty_fingerprint_differently(self):
+        from concept_to_concept.ids import fingerprint
+
+        generators = [self.make(), self.make(negative_prompt=""), self.make(negative_prompt="wheelchair, wheel")]
+        assert len({fingerprint(g.name, g.config()) for g in generators}) == 3
+
+    def test_generator_device_is_fingerprinted_but_execution_device_is_not(self):
+        from concept_to_concept.ids import fingerprint
+
+        def fp(**kwargs):
+            g = self.make(dtype="float16", **kwargs)
+            return fingerprint(g.name, g.config())
+
+        assert fp(device="cuda:0") == fp(device="cuda:1") == fp(device="cuda", batch_size=8, cpu_offload=True)
+        assert fp(device="cuda", generator_device="cpu") != fp(device="cuda")
+
+    def test_negative_prompt_needs_guidance(self):
+        for negative in ("", "wheelchair"):
+            with pytest.raises(ValueError, match="guidance_scale > 1"):
+                self.make(guidance_scale=1.0, negative_prompt=negative)
+        assert self.downloads == []  # raised in __init__, before any lookup
+        self.make(guidance_scale=0.0)  # fine without a negative prompt
+
+    @pytest.mark.parametrize("class_name, match", [("FakeNoNegativePipeline", "takes no negative_prompt"),
+                                                   ("FakeTrueCfgPipeline", "true_cfg_scale")])
+    def test_negative_prompt_unsupported_by_pipeline(self, class_name, match):
+        self.class_name = class_name
+        g = self.make(negative_prompt="wheelchair")
+        with pytest.raises(ValueError, match=match):
+            g.config()
+        with pytest.raises(ValueError, match=match):
+            g.generate("a cat", [1])
+        assert FakeDiffusersPipeline.loaded == []  # raised before the weights load
+        assert len(self.make().generate("a cat", [1])) == 1  # fine without a negative prompt
+
+    def test_offline_without_cached_model_index(self, monkeypatch):
+        import huggingface_hub
+        from huggingface_hub.errors import LocalEntryNotFoundError
+
+        def offline(*args, **kwargs):
+            raise LocalEntryNotFoundError("no connection")
+
+        monkeypatch.setattr(huggingface_hub, "hf_hub_download", offline)
+        with pytest.raises(OSError, match="offline.*not in the HF cache"):
+            self.make().config()
+
+    def test_missing_diffusers_helper_names_the_version(self, monkeypatch):
+        import diffusers
+        from diffusers.pipelines import auto_pipeline
+
+        monkeypatch.delattr(auto_pipeline, "_get_task_class")
+        with pytest.raises(ImportError, match=f"diffusers {re.escape(diffusers.__version__)}"):
+            self.make().config()
+
+    def test_generate_seeds_batches_and_loads(self):
+        import torch
+
+        g = self.make(revision="abc", variant="fp16", batch_size=2, negative_prompt="wheel")
+        images = g.generate("a cat", [3, 1, 2])
+        assert [image.getpixel((0, 0))[0] for image in images] == [3, 1, 2]
+        assert FakeDiffusersPipeline.loaded == [
+            ("org/model", {"revision": "abc", "variant": "fp16", "torch_dtype": torch.float32})
+        ]
+        calls = g._pipe.calls
+        assert [c["seeds"] for c in calls] == [[3, 1], [2]]
+        assert [c["prompt"] for c in calls] == [["a cat"] * 2, ["a cat"]]
+        assert [c["negative_prompt"] for c in calls] == [["wheel"] * 2, ["wheel"]]
+        assert [c["generator_devices"] for c in calls] == [["cpu"] * 2, ["cpu"]]
+        assert calls[0]["steps"] == 50 and calls[0]["guidance"] == 7.5 and calls[0]["size"] == (64, 32)
+
+    def test_load_shows_float32_warning_once(self):
+        from concept_to_concept.models import _diffusers
+
+        logger = logging.getLogger(_diffusers.FLOAT32_LOGGER)
+
+        def installed():
+            return [f for f in logger.filters if isinstance(f, _diffusers._Float32WarningOnce)]
+
+        before = installed()
+        for f in before:
+            logger.removeFilter(f)
+        try:
+            self.make().generate("a cat", [1])
+            assert len(installed()) == 1
+        finally:
+            for f in installed():
+                logger.removeFilter(f)
+            for f in before:
+                logger.addFilter(f)
+
+    def test_no_negative_prompt_argument_when_none(self):
+        self.class_name = "FakeNoNegativePipeline"
+        g = self.make()
+        g.generate("a cat", [1])
+        assert g._pipe.calls[0]["negative_prompt"] is None
+
+    def test_through_pipeline_generate(self, tmp_path):
+        out = pipeline.generate(self.make(negative_prompt=""), ["a cat", "a dog"], 2, 7, tmp_path / "run")
+        tables.validate_images(out)
+        assert len(out) == 4 and out["image_id"].is_unique
+        generator = io.read_manifest(tmp_path / "run")["generator"]
+        assert generator["name"] == "diffusers"
+        assert generator["config"]["pipeline_class"] == "FakeDiffusersPipeline"
+        assert generator["config"]["negative_prompt"] == ""
