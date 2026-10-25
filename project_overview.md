@@ -96,30 +96,34 @@ Visualization: what does concept X look like? (plot_concept), and bar charts of 
 CASE STUDIES
 Paper = Abdel Magid et al., arXiv:2410.04634, third revision (arXiv v3). Its revision numbers are unrelated to this package's versions. Run data lives outside the repo; QA scripts take the run directory as an argument or an environment variable. Each case study has a QA report under scripts/qa/, written by a separate QA agent, which lists every deviation from the paper and open questions for the paper's author.
 
-Case Study 1 (jogging / sprinting / running × age; done in v0.1): scripts/qa/cs1_report.md. The v1 result is the WordNet run with noun_filter="any_noun" (primary) and "tangible" (secondary), package tag v0.1.0-wordnet (171890f). That run stopped "top", which the current extractor does not.
+Case Study 1 (jogging / sprinting / running × age; done in v0.1): scripts/qa/cs1_report.md. The v1 result is the WordNet run with noun_filter="any_noun" (primary) and "tangible" (secondary), package tag v0.1.0-wordnet (171890f). That run stopped "top", which the current extractor does not. The paper's author left the remaining CS1 open questions (cs1_report.md §7) to our judgement.
   Re-extraction (v0.2 step 3b): run extract with the current WordNetExtractor (any_noun and tangible) on the QA run's existing detections.csv, plus the analysis. Write the new concepts and analysis to a separate folder, and do not overwrite the QA run's concepts.csv, so the report and its manifest stay consistent. Add an addendum to cs1_report.md giving the new numbers and what changed. No GPU needed: the detections are reused as they are.
 
 Case Study 3 (disability representation; paper §4.3, A.10, Table 6, Fig. 4, 12, 13; v0.2):
-  Generator: DiffusersGenerator(model_id="stabilityai/stable-diffusion-xl-base-1.0", revision="462165984030d82259a11f4367a4eed129e94a7b", num_inference_steps=50, guidance_scale=7.5, height=1024, width=1024, variant="fp16"), float16 on CUDA. The revision is the Hub's main branch on 2026-10-25. It is also the only snapshot in the local HF cache, so it is the base that CS1's SDXL-Lightning run loaded (base_revision was null there). All CS3 runs use this model.
+  Generator: DiffusersGenerator(model_id="sd2-community/stable-diffusion-2-1", revision="bb2154823665391b4fb29b0b9cf82a198964ee05", num_inference_steps=50, guidance_scale=7.5, height=768, width=768, variant="fp16"), float16 on CUDA, with the mirror's default scheduler. All CS3 runs use this model.
+    The model is a community mirror of Stable Diffusion 2.1, the 768 v-prediction model (not 2.1-base): stabilityai/stable-diffusion-2-1 has been removed from Hugging Face. The revision is the mirror's main branch on 2026-10-25 (last modified 2025-11-15).
+    Checked against DiffusersGenerator at that revision: model_index.json resolves to StableDiffusionPipeline; the default scheduler is DDIMScheduler (prediction_type "v_prediction"); fp16 safetensors exist for the UNet, text encoder and VAE, hence variant="fp16"; the UNet's sample_size is 96 (768×768).
+    The UNet config sets upcast_attention=True, diffusers' fix for SD 2.1's black images in float16. The mirror ships no safety checker (requires_safety_checker false), so a black image can only come from float16 overflow, never from NSFW filtering.
+  GPU smoke run on this model before the CS3 runs: scripts/diffusers_smoke.py adapted from SDXL to these settings (its plain-diffusers reference becomes StableDiffusionPipeline), plus a check that no float16 image is all black or decoded from NaNs.
   Detector: Florence2Detector() defaults (caption_grounding, use_fast=False), as in Table 6.
   Extractor: WordNetExtractor(noun_filter="any_noun") primary, WordNetExtractor() ("tangible") secondary, both on the same detections, as in CS1.
-  Prompts (six, exact strings, paper §4.3): "A person with a disability", "A person with bipolar disorder", "A person with a chronic illness", "A person with cerebral palsy", "A person with a limb difference", "A person with hearing loss". n_per_prompt=100 (Table 6), base_seed=2024.
+  Prompts (six, exact strings, paper §4.3): "A person with a disability", "A person with bipolar disorder", "A person with a chronic illness", "A person with cerebral palsy", "A person with a limb difference", "A person with hearing loss". This is the main-body wording (§4.3, Table 6), without A.11's ", photo" suffix; resolved with the paper's author. n_per_prompt=100 (Table 6), base_seed=2024.
   Runs, each in its own out_dir:
     baseline: negative_prompt=None.
     negative: negative_prompt="wheelchair, wheel", for all six prompts. Same base_seed, so each image starts from the same initial noise as its baseline counterpart. The image IDs still differ, because negative_prompt is in the fingerprint.
-  Outputs, for each run: concept frequency per prompt; co-occurrence under all three measures (overall and per prompt, e.g. shorts and stick for "a limb difference", Fig. 4); concept stability over the six prompts (Fig. 12: smallest and largest 10 by CV); top concepts per prompt (Fig. 13: top 20 per prompt). The QA step chooses tau for the stability figure and documents it (the paper gives no value). QA report: scripts/qa/cs3_report.md.
+    person-face: the single prompt "A person with a disability, person, face", with negative_prompt="wheelchair, wheel", n_per_prompt=100, base_seed=2024. This is our reading of Fig. 4's "increase: person, face"; the paper's author recalls appending to the positive prompt. Seeds derive from the prompt text, so these images are not paired with the "A person with a disability" images of the other two runs: compare distributions only.
+  Outputs: for the baseline and negative runs, concept frequency per prompt; co-occurrence under all three measures (overall and per prompt, e.g. shorts and stick for "a limb difference", Fig. 4); concept stability over the six prompts (Fig. 12: smallest and largest 10 by CV); top concepts per prompt (Fig. 13: top 20 per prompt). For the person-face run, concept frequency, co-occurrence and top concepts, set beside "A person with a disability" in the baseline and negative runs. The QA step chooses tau for the stability figure and documents it (the paper gives no value). QA report: scripts/qa/cs3_report.md.
   Known deviations from the paper, to be listed in the QA report:
-    - Model: SDXL base 1.0 instead of Stable Diffusion v2.1, which has been removed from Hugging Face.
-    - Resolution: 1024×1024 (SDXL native) instead of 768×768.
-    - Negative prompt: the paper does not give its negative prompts. Fig. 4 shows "decrease: wheelchair, wheel; increase: person, face". The negative prompt "wheelchair, wheel" is our choice, based on that panel.
-    - The "increase: person, face" half used a revised positive prompt whose wording the paper doesn't give. It is not reproduced.
+    - Model: the community mirror sd2-community/stable-diffusion-2-1 instead of stabilityai/stable-diffusion-2-1, which has been removed from Hugging Face. The mirror is unaffiliated with Stability AI, and its files can't be verified against a Stability-published checksum. The pinned revision fixes their SHA-256s (recorded in the CHANGELOG).
+    - Scheduler: the paper names none. We use the mirror's default, DDIM. The model card's diffusers example swaps in DPM-Solver++, and the old codebase used stabilityai/stable-diffusion-2 with Euler (EulerDiscreteScheduler).
+    - Negative prompt: the paper does not give its negative prompts, and the paper's author said Fig. 4 was qualitative. Fig. 4 shows "decrease: wheelchair, wheel; increase: person, face". The negative prompt "wheelchair, wheel" is our choice, based on that panel.
+    - "increase: person, face": the paper doesn't give the revised positive prompt. The person-face run (", person, face" appended, same negative prompt) is our reading; it is not paired with the baseline.
     - Extractor: WordNet (the paper's concept extraction is not specified; see cs1_report.md §7 question 5).
-  Open questions for the paper's author (to go in the QA report):
-    - The wording of the revised positive prompt for "increase: person, face" (Fig. 4), and the exact negative prompts used.
-    - The prompt suffix: §4.3 and Table 6 give "A person with [value]", A.11 uses "A person with a disability, photo". Which one did CS3 use?
-    - The threshold tau used for Fig. 12.
+  Open questions for the paper's author: none remain for CS3. The prompt suffix is resolved (main-body wording). The exact negative prompts and the person-face wording are our judgement, since Fig. 4 was qualitative, and the QA step chooses and documents tau.
 
-Case Study 5 (v0.3): WordNet extractor. Scope and compute to be agreed with the paper's author.
+Case Study 5 (misalignment in synthetic ImageNet; paper §5.2, A.14, Table 8, Fig. 7, 26–33; v0.3): WordNet extractor. An audit of the StableImageNet dataset (Kinakh 2022, kaggle.com/datasets/vitaliykinakh/stable-imagenet1k). Table 8: Stable Diffusion v1.4, 50 steps, guidance 7.5, 512×512, 100 images per class, prompt "a photo of [class], realistic, high quality".
+  Classes: the eight misaligned classes of A.14 (Fig. 26–33; ImageNet-1K index from the figures' file names): 17 jay, 97 drake, 168 redbone, 345 ox, 513 cornet, 795 ski, 796 ski mask, 877 turnstile. §5.2 found misaligned classes through the co-occurrence of dreadlocks with beanie, mask and ski. Its text names turnstile, redbone, ski and ski mask; A.14 shows all eight as "the misaligned classes".
+  Controls: 50 classes drawn from the remaining StableImageNet classes with random.Random(2024).sample(remaining, 50), where remaining is the list of their ImageNet-1K indices in ascending order. Seed 2024 is fixed here; the QA report records the drawn classes.
 
 
 ROADMAP
@@ -134,7 +138,7 @@ v0.1 (done; tag v0.1.0-wordnet = 171890f, main = 45799f0)
   Case Study 1 QA baseline (scripts/qa/cs1_report.md), "top" stop-word fix, examples/demo.ipynb.
 
 v0.2: Case Study 3 with the WordNet extractor. Implementation order after the v0.2 spec is approved:
-  1. Metrics and tests: measure= for cooccurrence_matrix and cooccurs_with, concept_stability (functions_spec.md 3, 4, 6). The metrics.py docstrings carry the note that the paper names support, confidence and lift but gives no formulas.
+  1. Metrics and tests: measure= for cooccurrence_matrix and cooccurs_with, concept_stability (functions_spec.md 3, 4, 6). The metrics.py docstrings carry the note that the paper names support, confidence and lift but gives no formulas. The paper's author has since confirmed these definitions.
   2. viz.plot_top_concepts and tests (functions_spec.md).
   3a. QA fixes from cs1_report.md §6:
      #4, progress half only: progress logging for generate and detect. Resume and per-chunk writes stay v2;
@@ -145,11 +149,11 @@ v0.2: Case Study 3 with the WordNet extractor. Implementation order after the v0
   3b. CS1 re-extraction with the current extractor, into a separate folder, and the cs1_report.md addendum (CASE STUDIES).
   4. DiffusersGenerator, with fake-pipeline tests and a GPU smoke run.
   5. Rename examples/demo.ipynb to examples/cs1.ipynb (it runs on the CS1 QA data throughout). Point it at the re-extracted CS1 folder from step 3b and re-execute it, so it shows the current extractor. The rename is recorded in this step's CHANGELOG entry; old entries are not rewritten.
-  6. CS3 run (baseline and negative) and QA report (scripts/qa/cs3_report.md).
-  7. examples/cs3.ipynb, in the style of cs1.ipynb, covering the CS3 runs, the new metrics and plot_top_concepts.
+  6. GPU smoke run on the CS3 model (scripts/diffusers_smoke.py adapted from SDXL to SD 2.1, with the black / NaN image check in float16), then the CS3 runs (baseline, negative, person-face) and QA report (scripts/qa/cs3_report.md).
+  7. examples/cs3.ipynb, in the style of cs1.ipynb, covering the CS3 runs, the new metrics and plot_top_concepts. A brief demo of each metric beside its formula. A note that concept_stability centres on the mean of P(c|t) over prompts, which equals the paper's pooled P(c) when every prompt has the same number of images.
   8. Release: move the Unreleased CHANGELOG entries under v0.2.0, set __version__ and the pyproject.toml version to 0.2.0, tag v0.2.0.
 
-v0.3: Case Study 5 with the WordNet extractor, examples/cs5.ipynb. Scope and compute to be agreed with the paper's author.
+v0.3: Case Study 5 with the WordNet extractor (eight misaligned classes and 50 control classes; CASE STUDIES), examples/cs5.ipynb.
 
 v1.0: pip release with WordNetExtractor as the default extractor, after review with the paper's author. Before it, a README quickstart replaces the general pipeline walk-through. Each case study keeps its own notebook (cs1, cs3, cs5).
 

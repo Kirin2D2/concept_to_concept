@@ -352,6 +352,38 @@ Branch `feat/v0.2-diffusers-generator` off `origin/main` (`185049f`), rebased on
   - The first run downloaded SDXL base's fp16 UNet (about 5.1 GB), which wasn't cached: CS1's SDXL-Lightning run swaps in its own UNet, so it never fetched it. The first attempt failed when the connection broke mid-download. That was not a code problem; the retry resumed the download.
   - Outputs went to a scratch folder outside the repo.
 
+### Spec: CS3 model, CS3 runs, CS5 scope (`project_overview.md`)
+
+Branch `spec/v0.2-cs3-model` off `origin/main` (`8d0df73`, PR #5 merged). Docs only. Follows a meeting with the paper's author.
+
+- **CS3 model:** `DiffusersGenerator(model_id="sd2-community/stable-diffusion-2-1", revision="bb2154823665391b4fb29b0b9cf82a198964ee05", num_inference_steps=50, guidance_scale=7.5, height=768, width=768, variant="fp16")`, float16 on CUDA, with the mirror's default scheduler. It replaces SDXL base 1.0 at 1024×1024, so the SDXL and resolution deviations are gone.
+  - The mirror is Stable Diffusion 2.1, the 768 v-prediction model, not 2.1-base. Its revision is main on 2026-10-25, last modified 2025-11-15.
+  - Checked against `DiffusersGenerator` before editing:
+    - `model_index.json` resolves to `StableDiffusionPipeline` (with `_resolve_pipeline_class`).
+    - The default scheduler is `DDIMScheduler` with `prediction_type` `"v_prediction"`. The model card confirms that DDIM is the default, and its example swaps in DPM-Solver++.
+    - fp16 safetensors exist for `unet`, `text_encoder` and `vae`.
+    - The UNet has `sample_size` 96 and `upcast_attention: true`. The safety checker is `null`, with `requires_safety_checker: false`.
+  - The old codebase's SD 2 path is confirmed on `archive/pre-rewrite`: `utils.py` used `stabilityai/stable-diffusion-2` with `EulerDiscreteScheduler`.
+  - New deviations: the mirror is unaffiliated with Stability AI, and its files can't be verified against a Stability-published checksum. The scheduler is DDIM, while the paper names none, the model card's example uses DPM-Solver++ and the old codebase used Euler.
+  - SHA-256 of the fp16 files at the pinned revision (Hub LFS metadata):
+    - `unet/diffusion_pytorch_model.fp16.safetensors`: `8a3a4d7978884c5e4ef00b62641b1b544b257be2f6715d984188610ad6475ad2`
+    - `text_encoder/model.fp16.safetensors`: `681c555376658c81dc273f2d737a2aeb23ddb6d1d8e5b3a7064636d359a22668`
+    - `vae/diffusion_pytorch_model.fp16.safetensors`: `3e4c08995484ee61270175e9e7a072b66a6e4eeb5f0c266667fe1f45b90daf9a`
+- **GPU smoke run required before the CS3 runs** (roadmap step 6): `scripts/diffusers_smoke.py` adapted from SDXL to SD 2.1, with a check that no float16 image is all black or decoded from NaNs.
+- **CS3 runs:**
+  - New third run, person-face: `"A person with a disability, person, face"` with `negative_prompt="wheelchair, wheel"`, `n_per_prompt=100`, `base_seed=2024`. It is our reading of Fig. 4's "increase: person, face"; the author recalls an appended positive prompt.
+  - Its seeds derive from the prompt text, so its images are not paired with the baseline's. The spec says to compare distributions only.
+  - The outputs say what is computed for the single-prompt run.
+- **CS3 questions resolved:** the prompts use the main-body wording, without ", photo". The exact negative prompts and the person-face wording are our judgement (the author said Fig. 4 was qualitative). The QA step chooses tau. No open questions remain for CS3.
+- **CS5 (v0.3) scope:** StableImageNet (Table 8: SD v1.4, 50 steps, guidance 7.5, 512×512, 100 images per class).
+  - The eight misaligned classes are 17 jay, 97 drake, 168 redbone, 345 ox, 513 cornet, 795 ski, 796 ski mask and 877 turnstile. They are checked against the arXiv v3 HTML: A.14 shows "all 100 images for the misaligned classes" in Fig. 26–33, one class per figure, and the indices come from the figures' file names (e.g. `795_ski.png`).
+  - §5.2 names four of them in its text and says the classes were found through dreadlocks co-occurring with beanie, mask and ski.
+  - Plus 50 controls drawn from the remaining classes with `random.Random(2024).sample(...)` over their sorted ImageNet-1K indices.
+- **Recorded from the meeting:**
+  - The author confirmed our support, confidence and lift definitions (roadmap step 1 note).
+  - The author left the remaining CS1 questions (cs1_report.md §7) to our judgement.
+  - Step 7's `cs3.ipynb` gets a brief demo of each metric beside its formula, and a note that `concept_stability` centres on the mean of P(c|t) over prompts, which equals the paper's pooled P(c) when every prompt has the same number of images.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
