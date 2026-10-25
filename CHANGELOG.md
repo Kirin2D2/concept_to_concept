@@ -261,6 +261,23 @@ The v0.2 spec (`spec/v0.2`, `e736ec7`) was fast-forwarded into `main` as its app
   - `cooccurs_with` uses `_concept_counts` instead of repeating the `min_count` filter inline. No behaviour change.
   - Tests: 119 → 122. New tests: two single-prompt concepts (counts 1 and 29 of 100, 6 prompts) come out in name order with unrounded, unequal cvs; empty and non-empty results have the same dtypes for `str` and `object` concepts; `tau=NaN` raises. All three fail on the previous code.
 
+### v0.2 step 2: plot_top_concepts
+
+Branch `feat/v0.2-viz` off `origin/main` (`2f1bda9`, PR #1 merged).
+
+- **New `viz.plot_top_concepts(df, value="frequency", label="concept", top_k=20, by=None, ncols=3, title=None)`** (functions_spec.md), with the conventions of `plot_concept`: arguments validated first, a `Figure` not registered with pyplot, `min(ncols, panels)` columns, unused cells switched off, `title` as the suptitle.
+  - Vertical bars, as in the paper's Fig. 12 and 13. Labels are rotated 90°; 20 names such as "bicycle wheel" stay readable, so horizontal bars weren't needed.
+  - Rows are never re-sorted. Bars are drawn at positions 0..n−1 with explicit tick labels, not on matplotlib's categorical axis, which merges repeated strings.
+  - Within each panel: `<NA>` labels are skipped, then repeated labels raise, then the first `top_k` rows are kept. A repeat beyond `top_k` still raises, so a misused input fails whatever `top_k` is.
+  - `by=` panels share the y axis, so prompts can be compared (Fig. 13). They are titled with the value, shortened as `plot_concept` captions are. The y label (the `value` column) is shown on the first column only.
+  - Each panel is `max(4, 0.25 × bars)` in wide and 3.5 in high. There is no size argument, since the spec gives none.
+- Tests: 122 → 134 (`test_viz.py`: 8 → 20), on the shared `conftest.py` fixture and the real outputs of `concept_frequency`, `concept_frequency_by_prompt`, `concept_stability` (including the spec's Fig. 12 head + tail recipe) and `cooccurs_with(...).reset_index()` under joint and lift. They cover:
+  - order kept for a frame that is neither ascending nor descending, and for `concept_stability`'s ascending cv (both fail if the panel is sorted by value);
+  - panels in order of first appearance, `top_k` within each panel, the placeholder prompt kept as an empty panel with its note, a single panel holding only `<NA>` rows, the grid, shared y axis, y labels and suptitle;
+  - every `ValueError` in the spec: missing `value`, `label` or `by` column, empty df, `top_k < 1`, `ncols < 1`, and a label repeated within a panel (including beyond `top_k`);
+  - no pyplot registration.
+- Visual check: a 20-concept single panel and a six-prompt `by="prompt"` grid with CS3-style prompts look right.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
