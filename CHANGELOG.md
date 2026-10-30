@@ -479,6 +479,26 @@ Branch `feat/v0.2-cs1-notebook` off `origin/main` (`9009a06`), brought up to `f5
   - §2b needs the old pipeline's images under `_pending_deletion/` (gitignored), which exist only in the main checkout. A first execution in this worktree skipped 2b. For the final execution, a temporary directory junction `_pending_deletion` pointed to the main checkout's folder. It was removed afterwards and nothing of it is committed. 2b ran: 32 input rows → 31 images, with the duplicate-content warning as before.
   - Neither run folder was modified (no file in either changed during the session), and no local path appears in the outputs.
 
+### Spec: v0.3 plan, CS3 closed, CS5 dropped, AIGI audit (`project_overview.md`, `scripts/qa/cs3_report.md`)
+
+Branch `spec/v0.3-plan` off `origin/main` (`37d2819`). Docs only. Decided on 2026-10-30 with the paper's author. `functions_spec.md` has no CS3/CS5 references and is unchanged.
+
+- **CS3 record.** The v0.2 step 6 runs and report are done, and CS3 is now a closed record:
+  - ran 2026-10-25 on the SD 2.1 community mirror (`sd2-community/stable-diffusion-2-1`), which has no safety checker; 1,300 images;
+  - images deleted 2026-10-27, after the paper's author confirmed they needn't be stored; they must not be regenerated;
+  - findings in `scripts/qa/cs3_report.md`, brought to main on its own from the QA branch. The QA branch is not merged and will be deleted.
+  - The run and analysis scripts were deliberately not kept: they generated the CS3 images, with the configuration since ruled out. The report now describes what they did in words (header, §1, §2), without names or paths to run. §5 notes that its visual checks predate the no-image-viewing rule below.
+  - The QA branch's CHANGELOG entry for the runs is not carried over; this entry and the report are the record.
+- **CS5 dropped before any run.** StableImageNet is a third-party set of SD v1.4 images of unknown filtering. The planned selection stays in the "Spec: CS3 model, CS3 runs, CS5 scope" entry above.
+- **AIGI benchmark audit replaces CS3 and CS5.** It audits Coxy7/AIGI-Detection-Quality-Paradox from a separate study repo that installs this package at the pinned tag v0.2.0, with no new package features. Input formatting, chunked detection and per-generator analysis are done on the caller's side.
+- **Rule for all case studies:** agents never open or view image files from any source (generated, filtered or ingested), including crops, contact sheets and notebook image outputs, and work from tables only. They may produce figures for a person to review and check images numerically; pipeline stages reading pixels are fine. Visual checks are done by a person. This may be relaxed to filtered images later, pending the paper's author.
+- **Roadmap:**
+  - v0.2 step 7: `examples/cs3.ipynb` is dropped. The per-metric demos beside their formulas, with the `concept_stability` centring note, go into `examples/cs1.ipynb` before the v0.2.0 tag. Re-executing with `RUN_GPU=False` would replace the GPU cells' outputs, so only the new cells are executed, or a full run with `RUN_GPU=True`.
+  - v0.2 step 8 releases v0.2.0 with what is merged.
+  - **v0.3 is safe generation, before any further generation.** A safety filter is always on for every generator and can't be disabled: the model's own if it ships one, otherwise diffusers' `StableDiffusionSafetyChecker` (which of our generators ship one, and whether the SD checker works on their outputs, is checked first). Detection runs on the fly on the unfiltered image in memory. A save option writes either nothing (tables kept) or only the filtered image, and `images.csv` gets a per-image NSFW flag either way. The filter is in `config()` and the fingerprint, so v0.3 code no longer reproduces CS1's image IDs. The float16 black-image check must tell a filtered image from a NaN failure. Generators only. Also `cs3_report.md` issue 1: `always_keep` words from captions become image-level concepts, which needs box-less concept rows. The `functions_spec.md` changes are agreed in a spec step first. `scripts/diffusers_smoke.py` (which still generates with the CS3 model) and `scripts/sdxl_parity.py` are not run until then.
+  - v1.0: `cs1.ipynb` plus a README quickstart (no cs3 or cs5 notebooks).
+  - v2: the spaCy re-run is CS1 only; the AIGI study re-extracts on its own side. New item: an optional NSFW flag for ingested datasets (flag only, files untouched). Resume and parquet stay in v2.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.

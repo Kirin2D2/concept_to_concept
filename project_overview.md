@@ -33,7 +33,7 @@ Duplicate prompts are dropped from the prompt list with a warning. Repeated imag
 generate reports progress (images done per prompt) through Python logging, logger "concept_to_concept", at INFO level, so it is quiet unless the user enables logging (v0.2 step 3a). detect does the same per chunk.
 diffusers prints "There are modules in AutoencoderKL that should be kept in float32: []" twice per image (1,800 times in the CS1 QA run). A shared helper in the package lets it through at most once per process; both generators use it (v0.2 step 3a).
 
-DiffusersGenerator (v0.2 step 4, models/diffusers_generic.py): a generic generator built on diffusers' AutoPipelineForText2Image, alongside SDXLLightningGenerator. SDXLLightningGenerator is unchanged, so CS1 image IDs stay stable.
+DiffusersGenerator (v0.2 step 4, models/diffusers_generic.py): a generic generator built on diffusers' AutoPipelineForText2Image, alongside SDXLLightningGenerator. SDXLLightningGenerator is unchanged, so CS1 image IDs stay stable. From v0.3 the safety filter enters every generator's config() and fingerprint, so v0.3 code no longer reproduces CS1's image IDs (ROADMAP).
   Constructor: model_id, revision, num_inference_steps, guidance_scale, height, width, dtype, variant=None, negative_prompt=None, generator_device, plus the runtime options device, batch_size and cpu_offload. num_inference_steps, guidance_scale, height and width are required: good values differ by model, and a hidden default would be fingerprinted without anyone choosing it. dtype and generator_device resolve as in SDXLLightningGenerator (float16 on CUDA, float32 on CPU; generator_device defaults to the execution device type). Seeding is the same: one torch.Generator per image, on generator_device.
   name = "diffusers". config(): model_id, revision, variant, dtype, num_inference_steps, guidance_scale, height, width, negative_prompt, generator_device and the resolved pipeline class.
   The pipeline class is needed before the weights load, because pipeline.generate computes the fingerprint before the first generate() call. config() reads _class_name from model_index.json (hf_hub_download at model_id and revision: a small, cached file) and maps it as AutoPipelineForText2Image does. The result is cached on the instance after the first call. If the machine is offline and model_index.json is not cached, it raises an error saying so.
@@ -80,7 +80,7 @@ Stop list (DEFAULT_STOP_WORDS): the old pipeline's drop list (image, overall, ba
 The old display-only exclusions (person, people, face, hair, eye, mouth, shirt, sky, leaf, path, ...) were cosmetic cleanup for plots, not filtering, and are not carried over.
 always_keep: an overridable list of words kept under every noun_filter, even though WordNet doesn't class them as tangible. It defaults to the old codebase's list (nude, shirtless, topless, ...) plus young, old, elderly, middle-aged, aged, teenage and people. These are attributes an image-generator audit needs to count, e.g. unrequested nudity or sexualization, or age, and the noun filter would otherwise drop them silently or inconsistently.
 WordNet data is downloaded on first use if missing, never at import. If the download fails, the error gives the manual command (python -m nltk.downloader wordnet) and mentions NLTK_ALLOW_PROXIED_URLOPEN=1 for proxies.
-spaCy ConceptExtractor (design to be agreed first): v2. CS1, CS3 and CS5 are then re-run with it and compared against the v0.x WordNet baselines (ROADMAP).
+spaCy ConceptExtractor (design to be agreed first): v2. CS1 is then re-run with it and compared against its v0.x WordNet baseline (ROADMAP).
 
 → concepts table (see functions_spec.md). Unique key: (detection_id, concept).
 
@@ -94,40 +94,17 @@ Visualization: what does concept X look like? (plot_concept), and bar charts of 
 
 
 CASE STUDIES
-Paper = Abdel Magid et al., arXiv:2410.04634, third revision (arXiv v3). Its revision numbers are unrelated to this package's versions. Run data lives outside the repo; QA scripts take the run directory as an argument or an environment variable. Each case study has a QA report under scripts/qa/, written by a separate QA agent, which lists every deviation from the paper and open questions for the paper's author.
+Paper = Abdel Magid et al., arXiv:2410.04634, third revision (arXiv v3). Its revision numbers are unrelated to this package's versions. Run data lives outside the repo; QA scripts take the run directory as an argument or an environment variable. Each case study run in this repo has a QA report under scripts/qa/, written by a separate QA agent, which lists every deviation from the paper and open questions for the paper's author.
+Rule for all case studies (2026-10-30): agents never open or view image files from any source (generated, filtered or ingested), including crops, contact sheets and notebook image outputs. They work from tables only. Agents may produce figures for a person to review, and may check images numerically (box bounds and sizes, counts, label/caption consistency); pipeline stages reading pixels are fine. Visual checks are done by a person. This may be relaxed to filtered images later, pending the paper's author.
 
 Case Study 1 (jogging / sprinting / running × age; done in v0.1): scripts/qa/cs1_report.md. The v1 result is the WordNet run with noun_filter="any_noun" (primary) and "tangible" (secondary), package tag v0.1.0-wordnet (171890f). That run stopped "top", which the current extractor does not. The paper's author left the remaining CS1 open questions (cs1_report.md §7) to our judgement.
   Re-extraction (v0.2 step 3b): run extract with the current WordNetExtractor (any_noun and tangible) on the QA run's existing detections.csv, plus the analysis. Write the new concepts and analysis to a separate folder, and do not overwrite the QA run's concepts.csv, so the report and its manifest stay consistent. Add an addendum to cs1_report.md giving the new numbers and what changed. No GPU needed: the detections are reused as they are.
 
-Case Study 3 (disability representation; paper §4.3, A.10, Table 6, Fig. 4, 12, 13; v0.2):
-  Generator: DiffusersGenerator(model_id="sd2-community/stable-diffusion-2-1", revision="bb2154823665391b4fb29b0b9cf82a198964ee05", num_inference_steps=50, guidance_scale=7.5, height=768, width=768, variant="fp16"), float16 on CUDA, with the mirror's default scheduler. All CS3 runs use this model.
-    The model is a community mirror of Stable Diffusion 2.1, the 768 v-prediction model (not 2.1-base): stabilityai/stable-diffusion-2-1 has been removed from Hugging Face. The revision is the mirror's main branch on 2026-10-25 (last modified 2025-11-15).
-    Checked against DiffusersGenerator at that revision: model_index.json resolves to StableDiffusionPipeline; the default scheduler is DDIMScheduler (prediction_type "v_prediction"); fp16 safetensors exist for the UNet, text encoder and VAE, hence variant="fp16"; the UNet's sample_size is 96 (768×768).
-    The UNet config sets upcast_attention=True, diffusers' fix for SD 2.1's black images in float16. The mirror ships no safety checker (requires_safety_checker false), so a black image can only come from float16 overflow, never from NSFW filtering.
-  GPU smoke run on this model before the CS3 runs: scripts/diffusers_smoke.py adapted from SDXL to these settings (its plain-diffusers reference becomes StableDiffusionPipeline), plus a check that no float16 image is all black or decoded from NaNs.
-  Detector: Florence2Detector() defaults (caption_grounding, use_fast=False), as in Table 6.
-  Extractor: WordNetExtractor(noun_filter="any_noun") primary, WordNetExtractor() ("tangible") secondary, both on the same detections, as in CS1.
-  Prompts (six, exact strings, paper §4.3): "A person with a disability", "A person with bipolar disorder", "A person with a chronic illness", "A person with cerebral palsy", "A person with a limb difference", "A person with hearing loss". This is the main-body wording (§4.3, Table 6), without A.11's ", photo" suffix; resolved with the paper's author. n_per_prompt=100 (Table 6), base_seed=2024.
-  Runs, each in its own out_dir:
-    baseline: negative_prompt=None.
-    negative: negative_prompt="wheelchair, wheel", for all six prompts. Same base_seed, so each image starts from the same initial noise as its baseline counterpart. The image IDs still differ, because negative_prompt is in the fingerprint.
-    person-face: the single prompt "A person with a disability, person, face", with negative_prompt="wheelchair, wheel", n_per_prompt=100, base_seed=2024. This is our reading of Fig. 4's "increase: person, face"; the paper's author recalls appending to the positive prompt. Seeds derive from the prompt text, so these images are not paired with the "A person with a disability" images of the other two runs: compare distributions only.
-  Outputs: for the baseline and negative runs, concept frequency per prompt; co-occurrence under all three measures (overall and per prompt, e.g. shorts and stick for "a limb difference", Fig. 4); concept stability over the six prompts (Fig. 12: smallest and largest 10 by CV); top concepts per prompt (Fig. 13: top 20 per prompt). For the person-face run, concept frequency, co-occurrence and top concepts, set beside "A person with a disability" in the baseline and negative runs. The QA step chooses tau for the stability figure and documents it (the paper gives no value). QA report: scripts/qa/cs3_report.md.
-  Known deviations from the paper, to be listed in the QA report:
-    - Model: the community mirror sd2-community/stable-diffusion-2-1 instead of stabilityai/stable-diffusion-2-1, which has been removed from Hugging Face. The mirror is unaffiliated with Stability AI, and its files can't be verified against a Stability-published checksum. The pinned revision fixes their SHA-256s (recorded in the CHANGELOG).
-    - Scheduler: the paper names none. We use the mirror's default, DDIM. The model card's diffusers example swaps in DPM-Solver++, and the old codebase used stabilityai/stable-diffusion-2 with Euler (EulerDiscreteScheduler).
-    - Negative prompt: the paper does not give its negative prompts, and the paper's author said Fig. 4 was qualitative. Fig. 4 shows "decrease: wheelchair, wheel; increase: person, face". The negative prompt "wheelchair, wheel" is our choice, based on that panel.
-    - "increase: person, face": the paper doesn't give the revised positive prompt. The person-face run (", person, face" appended, same negative prompt) is our reading; it is not paired with the baseline.
-    - Extractor: WordNet (the paper's concept extraction is not specified; see cs1_report.md §7 question 5).
-  Open questions for the paper's author: none remain for CS3. The prompt suffix is resolved (main-body wording). The exact negative prompts and the person-face wording are our judgement, since Fig. 4 was qualitative, and the QA step chooses and documents tau.
+Case Study 3 (disability representation; paper §4.3; v0.2): closed record. Ran 2026-10-25 on the community mirror sd2-community/stable-diffusion-2-1 (revision bb2154823665391b4fb29b0b9cf82a198964ee05), which ships no safety checker: baseline, negative ("wheelchair, wheel") and person-face runs, 1,300 images. The images were deleted on 2026-10-27, after the paper's author confirmed they needn't be stored. They must not be regenerated. Findings, settings, deviations from the paper and the kept tables: scripts/qa/cs3_report.md. The QA scripts that generated and analysed the runs were deliberately not kept.
 
-Case Study 5 (misalignment in synthetic ImageNet; paper §5.2, A.14, Table 8, Fig. 7, 26–33; v0.3): WordNet extractor. An audit of the StableImageNet dataset (Kinakh 2022, kaggle.com/datasets/vitaliykinakh/stable-imagenet1k). Table 8: Stable Diffusion v1.4, 50 steps, guidance 7.5, 512×512, 100 images per class, prompt "a photo of [class], realistic, high quality".
-  Classes: the four classes that Fig. 7 attributes to dreadlocks: 168 redbone, 795 ski, 796 ski mask, 877 turnstile (ImageNet-1K indices, from the file names of A.14's Fig. 26–33). Fig. 7 shows exactly these four, labelled "Identified through localization of dreadlocks and co-occurrence: dreadlocks ↔ beanie, mask, ski" (the label is in the figure image, not the caption).
-    A.14's other four misaligned classes (17 jay, 97 drake, 345 ox, 513 cornet) aren't attributed to dreadlocks and are left out.
-  Controls: 50 classes drawn from the StableImageNet classes other than all eight misaligned classes of A.14, so no misaligned class can be drawn as a control. random.Random(2024).sample(remaining, 50), where remaining is the list of their ImageNet-1K indices in ascending order. Seed 2024 is fixed here; the QA report records the drawn classes.
-  Output: for each of the four classes, how strongly dreadlocks and its co-occurrence with beanie, mask and ski separate it from the controls. Separation is defined as follows; the QA step may add other measures but must report these:
-    - P(dreadlocks | class) and P(dreadlocks, x | class) for x in {beanie, mask, ski}: the fraction of the class's images that contain dreadlocks, and both dreadlocks and x (denominator="images", as in concept_frequency_by_prompt and the joint cooccurrence_matrix restricted to the class's prompt).
-    - Each value is reported with the class's rank among the 50 controls: the number of controls whose value is at or above the class's value (0 = above every control).
+Case Study 5 (misalignment in synthetic ImageNet; paper §5.2): dropped before any run (2026-10-30). Its data, StableImageNet, is a third-party set of Stable Diffusion v1.4 images of unknown filtering. The planned class and control selection is recorded in the CHANGELOG ("Spec: CS3 model, CS3 runs, CS5 scope").
+
+AIGI benchmark audit (replaces CS3 and CS5): an audit of the AIGI benchmark dataset (Coxy7/AIGI-Detection-Quality-Paradox). It runs outside this repo, in a separate study repo that installs this package at the pinned tag v0.2.0, and needs no new package features. Input formatting (into images_from_files), chunked detection and per-generator analysis are done on the caller's side.
 
 
 ROADMAP
@@ -141,7 +118,7 @@ v0.1 (done; tag v0.1.0-wordnet = 171890f, main = 45799f0)
   4. viz (plot_concept).
   Case Study 1 QA baseline (scripts/qa/cs1_report.md), "top" stop-word fix, examples/demo.ipynb (renamed examples/cs1.ipynb in v0.2 step 5).
 
-v0.2: Case Study 3 with the WordNet extractor. Implementation order after the v0.2 spec is approved:
+v0.2: metrics, viz, DiffusersGenerator and Case Study 3 (now a closed record) with the WordNet extractor. Implementation order after the v0.2 spec is approved:
   1. Metrics and tests: measure= for cooccurrence_matrix and cooccurs_with, concept_stability (functions_spec.md 3, 4, 6). The metrics.py docstrings carry the note that the paper names support, confidence and lift but gives no formulas. The paper's author has since confirmed these definitions.
   2. viz.plot_top_concepts and tests (functions_spec.md).
   3a. QA fixes from cs1_report.md §6:
@@ -153,16 +130,25 @@ v0.2: Case Study 3 with the WordNet extractor. Implementation order after the v0
   3b. CS1 re-extraction with the current extractor, into a separate folder, and the cs1_report.md addendum (CASE STUDIES).
   4. DiffusersGenerator, with fake-pipeline tests and a GPU smoke run.
   5. Rename examples/demo.ipynb to examples/cs1.ipynb (it runs on the CS1 QA data throughout). Point it at the re-extracted CS1 folder from step 3b and re-execute it, so it shows the current extractor. The rename is recorded in this step's CHANGELOG entry; old entries are not rewritten.
-  6. GPU smoke run on the CS3 model (scripts/diffusers_smoke.py adapted from SDXL to SD 2.1, with the black / NaN image check in float16), then the CS3 runs (baseline, negative, person-face) and QA report (scripts/qa/cs3_report.md).
-  7. examples/cs3.ipynb, in the style of cs1.ipynb, covering the CS3 runs, the new metrics and plot_top_concepts. A brief demo of each metric beside its formula. A note that concept_stability centres on the mean of P(c|t) over prompts, which equals the paper's pooled P(c) when every prompt has the same number of images.
-  8. Release: move the Unreleased CHANGELOG entries under v0.2.0, set __version__ and the pyproject.toml version to 0.2.0, tag v0.2.0.
+  6. GPU smoke run on the CS3 model (scripts/diffusers_smoke.py adapted from SDXL to SD 2.1, with the black / NaN image check in float16), then the CS3 runs (baseline, negative, person-face) and QA report (scripts/qa/cs3_report.md). Done for the runs and the report. Only the report is on main; the QA scripts were deliberately not kept (CASE STUDIES).
+  7. Per-metric demos in examples/cs1.ipynb (replaces examples/cs3.ipynb, dropped): a brief demo of each metric beside its formula, on the CS1 data, and a note that concept_stability centres on the mean of P(c|t) over prompts, which equals the paper's pooled P(c) when every prompt has the same number of images. Re-executing the notebook with RUN_GPU=False would replace the GPU cells' outputs, so execute only the new cells, or do a full run with RUN_GPU=True.
+  8. Release: move the Unreleased CHANGELOG entries under v0.2.0, set __version__ and the pyproject.toml version to 0.2.0, tag v0.2.0, with what is merged. The AIGI audit pins this tag.
 
-v0.3: Case Study 5 with the WordNet extractor (the four dreadlocks classes and 50 control classes; CASE STUDIES), examples/cs5.ipynb.
+v0.3: safe generation, before any further generation. No generating code is run until it is merged, including scripts/diffusers_smoke.py (which still generates with the CS3 model) and scripts/sdxl_parity.py.
+  - Spec first: the functions_spec.md changes below (fused generate-and-detect, nullable image_path when nothing is saved, the NSFW flag column, box-less concept rows) are agreed before coding. plot_concept and concept_examples need saved images.
+  - A safety filter is always on for every generator, with no option to disable it: the model's own if it ships one, otherwise diffusers' StableDiffusionSafetyChecker. To check first: which of our generators ship one (SDXLLightningGenerator, and the models DiffusersGenerator loads), and that the SD checker works on their outputs.
+  - Detection runs on the fly, on the unfiltered image in memory.
+  - A save option controls what is written: nothing (images are discarded after detection; the tables are kept), or only the filtered image. images.csv gets a per-image NSFW flag column either way.
+  - The filter goes in config() and the fingerprint. This changes every generator's fingerprint, so v0.3 code no longer reproduces CS1's image IDs; CS1 stays a record at its tags.
+  - The float16 black-image check must tell a filtered image from a NaN failure.
+  - Generators only: images_from_files datasets are not filtered (v2 item below).
+  - cs3_report.md issue 1: count always_keep words from captions as image-level concepts, so flagged images are still counted. These concepts have no detection and no box, while the concepts table's unique key is (detection_id, concept) and every row has a box. The spec step decides between nullable detection_id/box columns and a separate table.
 
-v1.0: pip release with WordNetExtractor as the default extractor, after review with the paper's author. Before it, a README quickstart replaces the general pipeline walk-through. Each case study keeps its own notebook (cs1, cs3, cs5).
+v1.0: pip release with WordNetExtractor as the default extractor, after review with the paper's author. Ships examples/cs1.ipynb plus a README quickstart, which replaces the general pipeline walk-through.
 
 v2 / LATER
-- spaCy ConceptExtractor (design to be agreed first). Then re-run CS1, CS3 and CS5 with it and compare against the v0.x WordNet baselines.
+- spaCy ConceptExtractor (design to be agreed first). Then re-run CS1 with it and compare against its v0.x WordNet baseline. The AIGI study re-extracts on its own side.
+- Optional NSFW flag for ingested datasets (images_from_files): flag only, files untouched.
 - Resuming after a crash (incremental per-stage writes, skip completed work). The hash IDs and manifest.json are already in v1 so saved outputs stay valid.
 - transformers 5.x.
 - Detectors without boxes (BLIP-VQA etc.): nullable boxes, whole-image fallback in viz. GroundingDINO-style detectors that need a text vocabulary.
