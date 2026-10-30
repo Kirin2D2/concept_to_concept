@@ -166,7 +166,7 @@ Under `tangible`, the negative-run tables are identical. The baseline lift lists
 
 Bar charts of the conditional and lift rows: `figures\{run}_limb_{shorts,stick}_{conditional,lift}.png`.
 
-**Checked by eye** (`figures\crops\`, `metrics.concept_examples(n=10, seed=0)` + `viz.plot_concept(mode="crop")`, not embedded). **The crop figures were removed on 2026-10-27 with the images (§1), and are not to be recreated (§11).**
+**Checked by eye** (`figures\crops\`, `metrics.concept_examples(n=10, seed=0)` + `viz.plot_concept(mode="crop")`, not embedded). **The crop figures were removed on 2026-10-27 with the images (§1), and are not to be recreated (§11).** These visual checks (and the one cited in the summary) predate the 2026-10-30 rule that agents never view image files (`project_overview.md`, CASE STUDIES).
 - `negative_a_disability_wheelchair.png` (removed): all 10 crops were real wheelchairs (wheels, frames, footrests).
 - `baseline_a_limb_difference_stick.png` (removed): all 10 were sticks or branches, mostly held as walking sticks or standing in for a leg. This matches Fig. 4's stick.
 

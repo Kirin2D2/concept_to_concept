@@ -134,7 +134,7 @@ v0.2: metrics, viz, DiffusersGenerator and Case Study 3 (now a closed record) wi
   7. Per-metric demos in examples/cs1.ipynb (replaces examples/cs3.ipynb, dropped): a brief demo of each metric beside its formula, on the CS1 data, and a note that concept_stability centres on the mean of P(c|t) over prompts, which equals the paper's pooled P(c) when every prompt has the same number of images. Re-executing the notebook with RUN_GPU=False would replace the GPU cells' outputs, so execute only the new cells, or do a full run with RUN_GPU=True.
   8. Release: move the Unreleased CHANGELOG entries under v0.2.0, set __version__ and the pyproject.toml version to 0.2.0, tag v0.2.0, with what is merged. The AIGI audit pins this tag.
 
-v0.3: safe generation, before any further generation. No generating code (including scripts/diffusers_smoke.py, which still generates with the CS3 model) is run until it is merged.
+v0.3: safe generation, before any further generation. No generating code is run until it is merged, including scripts/diffusers_smoke.py (which still generates with the CS3 model) and scripts/sdxl_parity.py.
   - Spec first: the functions_spec.md changes below (fused generate-and-detect, nullable image_path when nothing is saved, the NSFW flag column, box-less concept rows) are agreed before coding. plot_concept and concept_examples need saved images.
   - A safety filter is always on for every generator, with no option to disable it: the model's own if it ships one, otherwise diffusers' StableDiffusionSafetyChecker. To check first: which of our generators ship one (SDXLLightningGenerator, and the models DiffusersGenerator loads), and that the SD checker works on their outputs.
   - Detection runs on the fly, on the unfiltered image in memory.
