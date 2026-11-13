@@ -4,6 +4,8 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
 
 ## Unreleased
 
+## v0.3.0 (2026-11-13)
+
 ### v0.3 spec: safe generation (`functions_spec.md`, `project_overview.md`, `scripts/qa/v0.3_sizing.*`)
 
 Branch `spec/v0.3-safe-gen` off `origin/main` (`0e72c7b`). Docs and measurements only: nothing in `src/` changed, and nothing was generated (ROADMAP v0.3). The only code change is the deletion of `scripts/sdxl_parity.py`. The measurements read the existing CS1 images through the pipeline stages; no image was viewed.
@@ -96,6 +98,17 @@ Branch `feat/v0.3-safe-gen` off `origin/main` (`2964d70`, PR #13 merged). Implem
   - Only 2a was executed (2026-11-13, `RUN_GPU=True`, in a scratch notebook with the setup cells; outputs copied in), at a clean commit. Its first `image_id`s equal those of its 2026-10-25 output.
   - Cell 2b (`images_from_files`, CPU) was re-executed too, in the same way, so its table shows `sd_checker_flagged` (`<NA>` for every row: datasets aren't checked). Every other cell keeps its outputs.
 - **Docs:** `functions_spec.md`: the residency default is measured, and `validate_images` doesn't require the flag column. `project_overview.md`: v0.3 status.
+
+### v0.3 release: v0.3.0
+
+Branch `release/v0.3.0` off `origin/main` (`da01123`, PR #14 merged).
+
+- Moved the Unreleased entries (the v0.3 spec and implementation) under `v0.3.0`, dated 2026-11-13.
+- Set the version to `0.3.0` (was `0.2.0`) in `pyproject.toml` and `__version__` in `src/concept_to_concept/__init__.py`. Manifests recorded with `0.2.0` (e.g. in `examples/cs1.ipynb`'s outputs) are records of past runs and are left as they are.
+- Also in PR #14, without its own entry: `fec5f51` added a v2 ROADMAP item to `project_overview.md`, a pluggable safety checker with ShieldGemma 2 as the main candidate.
+- The AIGI audit still pins `v0.2.0` (`project_overview.md`, CASE STUDIES); that is the study's choice and is unchanged.
+- CPU tests: 207 passed.
+- The tag `v0.3.0` goes on main's merge commit after this PR is merged.
 
 ## v0.2.0
 
