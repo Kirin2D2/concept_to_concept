@@ -39,6 +39,64 @@ Branch `spec/v0.3-safe-gen` off `origin/main` (`0e72c7b`). Docs and measurements
   - CPU↔GPU moves: SDXL-Lightning 1.0–1.2 s to the GPU and 0.9–2.1 s back.
 - **Proposed 16 GB defaults:** `residency="resident"` (8.6 GiB of weights), `chunk_size=32` (2–4% swap overhead), detector `batch_size=1`. SDXL's generation peak is unmeasured, since nothing may generate yet. It is the implementation's first GPU check, and it can change the residency default.
 
+### v0.3 implementation: safe generation
+
+Branch `feat/v0.3-safe-gen` off `origin/main` (`2964d70`, PR #13 merged). Implements `functions_spec.md` SAFE GENERATION.
+
+- **New `models/sd_safety_checker.py` `SDSafetyChecker`:** diffusers' `StableDiffusionSafetyChecker` as a stage named `"sd-safety-checker"`.
+  - Default weights: CompVis, from the safetensors copy in `CompVis/stable-diffusion-v1-4` at `133a221b`. It loads on the first `check()`.
+  - `check(images)` returns one `bool` per image, in batches of 8 (runtime). It calls diffusers' own `forward()` and uses only the verdict.
+  - `forward()` blacks out `images[idx]` for each flagged index, so it gets a `(B, 1, 1, 3)` placeholder, one entry per image, not full-size copies. A single shared placeholder would raise `IndexError` for any flagged image after the first; a test fails on it.
+- **New `pipeline.generate_and_detect`.** **Breaking: `pipeline.generate` is removed.**
+  - Per chunk: generate (once per prompt in the chunk) → black-image check (`RuntimeError`: a NaN failure) → checker → detect on the unfiltered images → save unflagged images (`save="unflagged"`) → append detections and captions, then images → drop the chunk.
+  - `manifest.json` is written first with `complete: false`, with stage records for `generator`, `safety_checker` and `detector`. At the end it is rewritten with `complete: true` and `n_images`, `n_flagged`, `n_saved`. A crash leaves the finished chunks, and a rerun into that folder is refused with "an incomplete run".
+  - `residency="swap"` moves models with their new `to(device)` methods. It is refused without them, or with `cpu_offload=True`.
+  - The checker comes from the private `pipeline._load_safety_checker`: the model's own if `generator.safety_checker_source()` names one, otherwise the default. There is no public parameter to replace or disable it.
+- **`detect()`:**
+  - It shares its row-building with `generate_and_detect` (`_detect_rows`).
+  - It raises `ValueError` for images without an `image_path`.
+  - Box columns are now always float. Otherwise a chunk whose boxes happened to be integers was written as `0` instead of `0.0`, so appended files depended on the chunking (a byte-for-byte test caught it). Values are unchanged.
+- **Tables and io:**
+  - `IMAGES_COLUMNS` gains `sd_checker_flagged`. `validate_images` requires only the six v0.2 columns (`REQUIRED_IMAGES_COLUMNS`), so v0.2 tables, CS1's among them, stay valid.
+  - New `io.append_table`: one write per chunk, byte-identical to a single `write_table`. `read_table` parses `sd_checker_flagged` as a nullable boolean.
+  - `images_from_files` writes `sd_checker_flagged` as `<NA>`.
+  - Unsaved paths come back as NaN, as `read_table` returns them.
+- **Metrics and viz:** `concept_examples` samples only saved images, and raises when the concept appears only in unsaved ones. `plot_concept` raises for a null `image_path`.
+- **Generators:**
+  - `safety_checker_source()` and `to(device)`: SDXL-Lightning returns `None`.
+  - `DiffusersGenerator` reads the `safety_checker` entry of the `model_index.json` it already fetches, and raises `NotImplementedError` for a checker class other than `StableDiffusionSafetyChecker`.
+  - Pipeline classes that take a checker load with `safety_checker=None, requires_safety_checker=False`.
+  - `Florence2Detector.to(device)`.
+  - `Generator.generate` is documented as internal in the Protocol and in both generators.
+- **Tests:** 206 pass, plus one more GPU-marked.
+  - `tests/test_safety_checker.py` uses a tiny random checker, so there's no download:
+    - every image flagged at batch > 1 runs `forward()`'s black-out path;
+    - with concept rows set to the embeddings of images 0, 8 and 10 and thresholds 0.99, the verdict list is exact for 11 images at batch 8, 4 and 1;
+    - a precondition asserts that the colours' embeddings are well apart (< 0.95).
+  - `tests/test_generate.py` monkeypatches the private hook with a `FakeChecker`. It covers:
+    - mixed flags in a chunk spanning two prompts (cat1, and dog0 at the end of that chunk): flags, null paths and files per `image_id`;
+    - byte-identical files for chunk sizes 1, 2, 5 and 100;
+    - partial results after a detector crash;
+    - the order of swap moves;
+    - the manifest and progress.
+  - The old `generate()` tests are ported.
+  - The GPU-marked test runs the real checker on 4 synthetic images and asserts only output length and type. It first also expected no flags, but the real checker flagged 2 of the 4: a solid dark red (153, 0, 0) and an all-black image. These are false positives on featureless images, a concrete case of the spec's "expect false positives"; `v0.3_sizing.md` §8 records them.
+- **GPU checks** (RTX 5080 Laptop, 16 GB; new `scripts/qa/v0.3_gpu_checks.py`; only through `generate_and_detect`, `save="none"`, CS1 prompts; no image written or viewed; `scripts/qa/v0.3_sizing.md` §8):
+  - **Peak VRAM, all models resident:** 12.51 GiB allocated while generating, against 14.71 GiB free (14.0 GiB reserved by the caching allocator). **The resident default is confirmed.**
+  - **9 CS1 prompts × 10** (seeds 0-9 of each prompt's 100): **image_ids 90/90 equal to CS1's, and detections and captions identical for 90/90 images** (833 detections). Nothing differed.
+  - Time per image, including model loading: generation 1.31 s, checker 0.03 s, detection 1.98 s. Steady state from the peak run: generation 1.07 s, detection about 1.5 s. `v0.3_sizing.md` expected 1.6 s and 1.55–1.81 s.
+  - 0 images flagged, 0 NaN cast warnings.
+- **`scripts/diffusers_smoke.py`** now runs through `generate_and_detect` (`save="none"`, Florence-2, the checker). All 17 checks pass, at 17 s per image.
+  - It no longer uses the CS3 model and prompts, which must not be regenerated. It now runs DiffusersGenerator on SDXL base 1.0 (`4621659`, the v0.2 step 4 settings) with two CS1 prompts, and `"trees"` as the negative prompt.
+  - The bit-identical comparison with a plain diffusers pipeline is dropped: that call generated without the checker.
+  - The pixel checks became manifest, caption and no-file checks.
+- **`examples/cs1.ipynb`:**
+  - Cell 2a now calls `generate_and_detect(..., save="none")` and shows tables only: the images table with the flag, detection counts, and the manifest's stages and counts. The thumbnail plot is gone.
+  - The markdown for the overview table, §2a, §3a and the intro's GPU note is updated.
+  - Only 2a was executed (2026-11-13, `RUN_GPU=True`, in a scratch notebook with the setup cells; outputs copied in), at a clean commit. Its first `image_id`s equal those of its 2026-10-25 output.
+  - Every other cell keeps its outputs. That includes 2b's `images_from_files` table, which predates the `sd_checker_flagged` column.
+- **Docs:** `functions_spec.md`: the residency default is measured, and `validate_images` doesn't require the flag column. `project_overview.md`: v0.3 status.
+
 ## v0.2.0
 
 ### v0.2 spec (`project_overview.md`, `functions_spec.md`)

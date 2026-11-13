@@ -148,7 +148,7 @@ v0.3: safe generation, before any further generation. No generating code is run 
   - pipeline.generate is removed (breaking): generating first and detecting later would drop flagged, never-written images from the audit. detect() stays, for images_from_files.
   - Tests inject a fake checker by monkeypatching the private pipeline._load_safety_checker; there is no public way to replace or disable the checker. Its recall on our generators is untested, and positives are deliberately not generated.
   - Generators only: images_from_files datasets are not filtered (v2 item below).
-  - Implementation, after the spec is approved: the first GPU check measures SDXL-Lightning's generation peak VRAM with all models resident, which sets the residency default (the spec assumes it fits). scripts/diffusers_smoke.py and the GPU cells of examples/cs1.ipynb move to generate_and_detect.
+  - Implementation (feat/v0.3-safe-gen): with all models resident, SDXL-Lightning's generation peaks at 12.51 GiB of 14.71 GiB free, so the resident default stands. A 9 x 10 CS1 run reproduces CS1's image_ids, detections and captions exactly (scripts/qa/v0.3_sizing.md section 8). scripts/diffusers_smoke.py (now SDXL base with CS1 prompts) and the GPU cell 2a of examples/cs1.ipynb run through generate_and_detect.
   - Detector batch_size stays 1 by default: Florence-2 batches change captions with the other images in the batch (cause open, v2 item below).
 
 v1.0: pip release with WordNetExtractor as the default extractor, after review with the paper's author. Ships examples/cs1.ipynb and examples/metrics.ipynb plus a README quickstart, which replaces the general pipeline walk-through.

@@ -30,7 +30,8 @@ bit for bit (CSV parsed with float_precision="round_trip").
               the image (has_nsfw_concepts). It is the checker's verdict, not ground-truth NSFW
               (its limits are listed under SAFE GENERATION). <NA> for images_from_files, which are
               not checked (an optional flag for datasets is v2). A row is never <NA> for a
-              generated image.
+              generated image. validate_images doesn't require this column, so tables written
+              before v0.3 stay valid; every images table the package writes has it.
 
   detections: one row per raw detector output (Detect & Localize stage)
               [detection_id, image_id, raw_label, x1, y1, x2, y2, score (nullable), detector]
@@ -438,10 +439,10 @@ Defaults on a 16 GB GPU (RTX 5080 Laptop, about 14.7 GiB free)
    residency="resident". The fp16 weights of SDXL-Lightning (6.57 GiB on the GPU), Florence-2
    (1.45 GiB) and the checker (0.57 GiB) come to 8.6 GiB, which leaves about 6 GiB for the
    largest working set of the three stages, which run one after another. Florence-2 at
-   batch 1 needs about 0.4 GiB over its weights and the checker about 0.1 GiB. SDXL's
-   generation peak hasn't been measured, since nothing may generate before v0.3 is merged.
-   Measuring it is the first check of the implementation; if it doesn't fit, the default
-   changes there.
+   batch 1 needs about 0.4 GiB over its weights and the checker about 0.1 GiB.
+   Measured in the implementation (scripts/qa/v0.3_sizing.md section 8): with all three
+   resident, SDXL-Lightning's generation peaks at 12.51 GiB allocated, against 14.71 GiB
+   free, so the resident default stands.
    chunk_size=32. In swap mode a chunk costs 2.5-4 s of moves (SDXL-Lightning 1.0-1.2 s to
    the GPU and 0.9-2.1 s back, Florence-2 and the checker 0.2-0.4 s each way), 2-4% of a
    32-image chunk at about 3.2-3.4 s per image (CS1: 1.6 s generation; 1.55-1.8 s detection
