@@ -131,7 +131,7 @@ v0.2: metrics, viz, DiffusersGenerator and Case Study 3 (now a closed record) wi
   4. DiffusersGenerator, with fake-pipeline tests and a GPU smoke run.
   5. Rename examples/demo.ipynb to examples/cs1.ipynb (it runs on the CS1 QA data throughout). Point it at the re-extracted CS1 folder from step 3b and re-execute it, so it shows the current extractor. The rename is recorded in this step's CHANGELOG entry; old entries are not rewritten.
   6. GPU smoke run on the CS3 model (scripts/diffusers_smoke.py adapted from SDXL to SD 2.1, with the black / NaN image check in float16), then the CS3 runs (baseline, negative, person-face) and QA report (scripts/qa/cs3_report.md). Done for the runs and the report. Only the report is on main; the QA scripts were deliberately not kept (CASE STUDIES).
-  7. Per-metric demos in examples/cs1.ipynb (replaces examples/cs3.ipynb, dropped): a brief demo of each metric beside its formula, on the CS1 data, and a note that concept_stability centres on the mean of P(c|t) over prompts, which equals the paper's pooled P(c) when every prompt has the same number of images. Re-executing the notebook with RUN_GPU=False would replace the GPU cells' outputs, so execute only the new cells, or do a full run with RUN_GPU=True.
+  7. Per-metric demos in a new examples/metrics.ipynb (replaces examples/cs3.ipynb, dropped): each metric in functions_spec.md with its formula, one call on the CS1 data, and the value checked by hand from the counts. It has no GPU cells and is executed top to bottom. examples/cs1.ipynb stays the tutorial and gets only a brief concept_stability demo in §6, with the note that concept_stability centres on the mean of P(c|t) over prompts, which equals the paper's pooled P(c) when every prompt has the same number of images, and a pointer to metrics.ipynb. Re-executing cs1.ipynb with RUN_GPU=False would replace the GPU cells' outputs, so execute only its new cells, or do a full run with RUN_GPU=True.
   8. Release: move the Unreleased CHANGELOG entries under v0.2.0, set __version__ and the pyproject.toml version to 0.2.0, tag v0.2.0, with what is merged. The AIGI audit pins this tag.
 
 v0.3: safe generation, before any further generation. No generating code is run until it is merged, including scripts/diffusers_smoke.py (which still generates with the CS3 model) and scripts/sdxl_parity.py.
@@ -144,7 +144,7 @@ v0.3: safe generation, before any further generation. No generating code is run 
   - Generators only: images_from_files datasets are not filtered (v2 item below).
   - cs3_report.md issue 1: count always_keep words from captions as image-level concepts, so flagged images are still counted. These concepts have no detection and no box, while the concepts table's unique key is (detection_id, concept) and every row has a box. The spec step decides between nullable detection_id/box columns and a separate table.
 
-v1.0: pip release with WordNetExtractor as the default extractor, after review with the paper's author. Ships examples/cs1.ipynb plus a README quickstart, which replaces the general pipeline walk-through.
+v1.0: pip release with WordNetExtractor as the default extractor, after review with the paper's author. Ships examples/cs1.ipynb and examples/metrics.ipynb plus a README quickstart, which replaces the general pipeline walk-through.
 
 v2 / LATER
 - spaCy ConceptExtractor (design to be agreed first). Then re-run CS1 with it and compare against its v0.x WordNet baseline. The AIGI study re-extracts on its own side.
