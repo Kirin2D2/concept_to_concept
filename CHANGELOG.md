@@ -50,7 +50,7 @@ Branch `feat/v0.3-safe-gen` off `origin/main` (`2964d70`, PR #13 merged). Implem
 - **New `pipeline.generate_and_detect`.** **Breaking: `pipeline.generate` is removed.**
   - Per chunk: generate (once per prompt in the chunk) → black-image check (`RuntimeError`: a NaN failure) → checker → detect on the unfiltered images → save unflagged images (`save="unflagged"`) → append detections and captions, then images → drop the chunk.
   - `manifest.json` is written first with `complete: false`, with stage records for `generator`, `safety_checker` and `detector`. At the end it is rewritten with `complete: true` and `n_images`, `n_flagged`, `n_saved`. A crash leaves the finished chunks, and a rerun into that folder is refused with "an incomplete run".
-  - `residency="swap"` moves models with their new `to(device)` methods. It is refused without them, or with `cpu_offload=True`.
+  - `residency="swap"` moves models with their new `to(device)` methods. It is refused without them, or with `cpu_offload=True`. `SDSafetyChecker.to()` records where its weights are, and `check()` sends its inputs there rather than to its configured device.
   - The checker comes from the private `pipeline._load_safety_checker`: the model's own if `generator.safety_checker_source()` names one, otherwise the default. There is no public parameter to replace or disable it.
 - **`detect()`:**
   - It shares its row-building with `generate_and_detect` (`_detect_rows`).
@@ -68,7 +68,7 @@ Branch `feat/v0.3-safe-gen` off `origin/main` (`2964d70`, PR #13 merged). Implem
   - Pipeline classes that take a checker load with `safety_checker=None, requires_safety_checker=False`.
   - `Florence2Detector.to(device)`.
   - `Generator.generate` is documented as internal in the Protocol and in both generators.
-- **Tests:** 206 pass, plus one more GPU-marked.
+- **Tests:** 207 pass, plus one more GPU-marked.
   - `tests/test_safety_checker.py` uses a tiny random checker, so there's no download:
     - every image flagged at batch > 1 runs `forward()`'s black-out path;
     - with concept rows set to the embeddings of images 0, 8 and 10 and thresholds 0.99, the verdict list is exact for 11 images at batch 8, 4 and 1;
@@ -94,7 +94,7 @@ Branch `feat/v0.3-safe-gen` off `origin/main` (`2964d70`, PR #13 merged). Implem
   - Cell 2a now calls `generate_and_detect(..., save="none")` and shows tables only: the images table with the flag, detection counts, and the manifest's stages and counts. The thumbnail plot is gone.
   - The markdown for the overview table, §2a, §3a and the intro's GPU note is updated.
   - Only 2a was executed (2026-11-13, `RUN_GPU=True`, in a scratch notebook with the setup cells; outputs copied in), at a clean commit. Its first `image_id`s equal those of its 2026-10-25 output.
-  - Every other cell keeps its outputs. That includes 2b's `images_from_files` table, which predates the `sd_checker_flagged` column.
+  - Cell 2b (`images_from_files`, CPU) was re-executed too, in the same way, so its table shows `sd_checker_flagged` (`<NA>` for every row: datasets aren't checked). Every other cell keeps its outputs.
 - **Docs:** `functions_spec.md`: the residency default is measured, and `validate_images` doesn't require the flag column. `project_overview.md`: v0.3 status.
 
 ## v0.2.0
