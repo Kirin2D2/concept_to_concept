@@ -6,192 +6,6 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
 
 ## v0.2.0
 
-### Spec (`project_overview.md`, `functions_spec.md`)
-
-- Made `functions_spec.md` the single source of truth for the tables. Defined `images`, `detections` and `concepts` with xyxy absolute-pixel box columns (`x1, y1, x2, y2`), and closed the overview's bbox TODO.
-- `images` now has `width, height, seed (nullable)`, and extra columns pass through unchanged.
-- `concepts` no longer has a `prompt` column; it is joined from `images` on `image_id`. Its unique key is `(detection_id, concept)`, since one detection can yield zero or more concepts.
-- Named the interfaces after their stages: `Generator`, `Detector` and `ConceptExtractor` (the Filter + Clean stage).
-- Split plotting into a `viz` module. `concept_examples` stays in `metrics`, because it reads no files.
-- Renamed `denominator="detections"` to `"image_concept_pairs"`.
-- `cooccurrence_matrix` applies `min_count` before building the dense matrix.
-- `concept_frequency_by_prompt`: a prompt whose images have no concepts at all gets one row with `concept=<NA>, count=0, n_images=K_t, frequency=0.0`, so it stays visible and keeps its image count. A prompt whose concepts are all removed by `min_count` gets no rows and no placeholder.
-- `min_count` filters on n(c) across all images (after the `prompts` restriction), never per prompt.
-- New common parameter `strict`: concept rows whose `image_id` isn't in `images` are dropped with a warning giving their count; `strict=True` raises instead.
-- Moved lemmatization into v1.
-- Moved resuming, box-less detectors, conditional and lift co-occurrence, synonyms and hierarchies, axis columns and parquet to the v2 list.
-- Default Detector is Florence-2 caption + grounding (`<MORE_DETAILED_CAPTION>` then `<CAPTION_TO_PHRASE_GROUNDING>`), loaded natively from `florence-community/Florence-2-large` without `trust_remote_code`. The old remote-code path fails from transformers 4.54 onward. Pinned `transformers>=4.56,<5`.
-- Default ConceptExtractor is WordNet (tangibility filter + lemmatizer). spaCy moved to v2. Added an overridable `always_keep` list, defaulting to the old NSFW word list, and documented why it exists.
-- Added hash-based IDs (`seed`, `image_id`, `detection_id`), a required `base_seed` and `manifest.json`. Fingerprints cover model and sampling settings only; runtime settings live only in the manifest.
-- Duplicate prompts and duplicate files (same content hash) are dropped with a warning. Added `images_from_files(df, prompt_col=, image_col=)`, which accepts paths, bytes or PIL images.
-
-### Build step 1: package skeleton, tables, ids, io, metrics
-
-- `pyproject.toml`: hatchling, `src/` layout, Python >=3.10. Core depends on numpy, pandas, pillow and matplotlib. Extras: `[diffusers]` (named `[sdxl]` until the review fixes), `[florence]`, `[wordnet]`, `[all]`, `[dev]`. GPU tests are marked `gpu` and deselected by default.
-- `tables.py`: column lists for `images`, `detections` and `concepts`, and validators that check the columns and the unique key of each table.
-- `ids.py`: `fingerprint`, `derive_seed`, `generated_image_id`, `file_image_id`, `detection_id`, as in the spec.
-- `io.py`: `write_table` / `read_table` (CSV) and `write_manifest` / `read_manifest`.
-  - IDs are read as strings, because a hex ID like `1234e567` would otherwise be parsed as a float. (Extended to all text columns in the review fixes.)
-  - Only empty cells are read as missing. Otherwise pandas turns labels such as `nan` (a WordNet noun), `NA` or `null` into missing values.
-- `metrics.py`: the five spec functions.
-  - Concepts whose `image_id` isn't in `images` are dropped, so M and n(c) always refer to the same images. This happens with a warning giving the count, or raises with `strict=True`. Rows removed only by the `prompts` restriction don't trigger it.
-  - `min_count` filters on n(c) across all images, not per prompt (now also in the spec).
-  - Ties are broken by concept name, so output order is deterministic.
-  - `cooccurrence_matrix` builds n(c, c') with a self-join on `image_id`, not a Python loop over pairs. `top_k` keeps the k most frequent concepts.
-  - `cooccurs_with` computes row X directly, without building the matrix.
-  - `concept_examples` raises `ValueError` for a concept that never appears, consistent with `cooccurs_with`. It sorts image IDs before sampling, so the result depends only on `seed`. It also accepts `prompts`. When an image has some scored and some unscored boxes, the highest score wins; area is used only when all of that image's scores are null.
-- Tests: 40, against hand-computed values on a 5-image fixture. They cover:
-  - zero-detection images lowering P(c);
-  - several boxes of one concept in one image counted once;
-  - exact prompt matching ("a" and "man" don't match "a woman");
-  - placeholder rows under both denominators;
-  - cooccurrence diagonal = P(c);
-  - `image_concept_pairs` frequencies summing to 1.
-
-### Build step 1: review fixes
-
-- `io.read_table` reads every text column as `str`: `image_id`, `detection_id`, `image_path`, `prompt`, `raw_label`, `concept`, `detector`. Under pandas 2.x, all-digit columns were parsed as int64, so concepts such as `"2"` broke `concept_examples` and numeric prompts broke `prompts=[...]`. `tables.ID_COLUMNS` became `tables.TEXT_COLUMNS`.
-- `metrics`: `prompts` given as a single `str` raises `TypeError`. Before, `list("a cat")` silently matched nothing.
-- `metrics`: for `denominator="image_concept_pairs"`, the denominator is computed before `min_count`, in both `concept_frequency` and `concept_frequency_by_prompt`. `min_count` now only hides rows under either denominator, and the spec says so.
-- `ids`: inputs are hashed as a JSON list instead of `"|"`-joined strings, so a prompt containing `"|"` can't make two inputs collide. `fingerprint` is now `json.dumps([name, config], sort_keys=True, separators=(",", ":"))`. This last change wasn't in the review; I made it for the same reason. Integer inputs are cast with `int()`, so numpy integers hash the same as Python ints. The spec formulas are updated.
-- Renamed the extra `[sdxl]` to `[diffusers]`.
-- `cooccurrence_matrix` on empty concepts, or with nothing passing `min_count`, returns a 0×0 DataFrame (tested, and added to the spec).
-- Tests: 49. They pass under pandas 3.0.6 (project `.venv`) and pandas 2.3.3 (a throwaway venv). New tests cover:
-  - all-digit concepts and prompts surviving a CSV round trip and working in `concept_examples`, `cooccurs_with` and `prompts=[...]`;
-  - `prompts="a"` raising `TypeError` in all five functions;
-  - `min_count` not changing frequencies under either denominator, overall and per prompt;
-  - unambiguous ID encoding, and numpy integer inputs;
-  - an empty co-occurrence matrix.
-
-### Build step 2: interfaces, Florence-2 detector, WordNet extractor, detect/extract
-
-- `interfaces.py`: `Generator`, `Detector` and `ConceptExtractor` as runtime-checkable Protocols, plus the `RawDetection` dataclass (label, xyxy box, optional score). Every stage has `name`, `config()` (model and sampling settings, which feed the fingerprint) and `runtime_config()` (device, batch size; manifest only).
-- `models/florence2.py`: `Florence2Detector`, loaded natively with `Florence2ForConditionalGeneration` / `Florence2Processor` from `florence-community/Florence-2-large`, without `trust_remote_code`. The model loads on the first `detect()`.
-  - Default `task="caption_grounding"`: `<MORE_DETAILED_CAPTION>`, then `<CAPTION_TO_PHRASE_GROUNDING>` on that caption. `<OD>` and `<DENSE_REGION_CAPTION>` are available as single-pass tasks.
-  - Settings match the old pipeline: fp16 on CUDA (fp32 on CPU), `num_beams=3`, `do_sample=False`, `max_new_tokens=1024`. Scores are always `None`, because Florence-2 has none.
-  - `detect_with_captions()` also returns each image's caption, for the parity check.
-  - **Fix for a transformers bug:** native `Florence2PostProcessor.dequantize` (transformers 4.56–4.57) computes bin centres but then truncates them with `.int()`, so every coordinate moved down by up to 1 px. The detector replaces that method on its own post-processor instance with the original float32 behaviour. This made boxes bit-for-bit identical to the old model wherever the predicted bins agree. transformers itself isn't modified.
-- `pipeline.py`:
-  - `detect(detector, images, image_root=None, chunk_size=32)` builds the detections table with hash `detection_id`s. Every detection is kept, and relative paths are resolved against `image_root`.
-  - `extract(extractor, detections)` builds the concepts table. It calls the extractor once per distinct raw label, and each concept keeps its detection's box and score. A detection may yield zero or more concepts, and a concept repeated within one detection is kept once.
-- `[florence]` extra: dropped `timm` and `einops`. Native Florence-2 never imports them; checked with a model load.
-- Tests at the detector commit: 58 (plus the GPU parity script below). New tests use fake detectors and extractors for `detect`/`extract`, and check the float-coordinate fix and the `config()`/`runtime_config()` split.
-
-- `models/wordnet.py`: `WordNetExtractor`, the v1 Filter + Clean stage.
-  - **Tokenizing:** lowercase, drop possessive `'s`, split into words (hyphenated words stay whole). Each label yields each concept at most once.
-  - **`noun_filter="tangible"`** (default): some noun sense, or a hypernym of it, is in `noun.person`, `animal`, `body`, `artifact`, `object`, `substance`, `plant` or `food`.
-  - **`noun_filter="any_noun"`:** any noun sense. This is the old pipeline's real behaviour. Its "tangible" hypernym list included `entity.n.01`, the root of every noun, and its lexname list included `noun.Tops`, `entity.n.01`'s own file. Either one alone made every noun pass. The Case Study 1 reproduction must set this explicitly. Documented in the spec.
-  - **Lemmatizing:** nltk's WordNet lemmatizer, plus two documented fixes. `PLURAL_OVERRIDES` (`men` → `man`, `teeth` → `tooth`) covers irregular plurals the lemmatizer leaves unchanged because WordNet lists them as nouns of their own; the old pipeline kept `men`. `KEEP_PLURAL` (`glasses`, `shorts`, `pants`, `jeans`, `clothes`, ...) keeps plural-only nouns, which the lemmatizer turns into a different noun (`glass`, `short`) or a non-word (`pant`). Using `wn.morphy` instead was tried and rejected: it keeps plurals that are also WordNet nouns, so `shoes` and `shoe` would become separate concepts.
-  - **`DEFAULT_STOP_WORDS`:** the old drop list (`image`, `overall`, `background`, `ha`, ...), the old tokenizer exclusions (`the`, `at`, `with`, `and`, `of`), numbers (`two`, `few`, `both`, ...) and positions (`top`, `middle`, `left`, `side`, ...).
-  - **`COLOR_WORDS`:** shipped as a separate constant and **not** stopped by default, because `black`, `white` and `brown` carry skin-tone signal.
-  - The old display-only exclusions (`person`, `face`, `hair`, `sky`, `path`, ...) are not carried over.
-  - **`always_keep`:** applies under both filters. It defaults to the old NSFW list.
-  - WordNet data is downloaded on first `extract()` if missing, never at import. `config()` records the filter, both word lists, the lemmatizer fixes, the lexnames and the WordNet version.
-- `pipeline.detect(..., return_captions=True)` also returns a captions table `[image_id, caption, detector]`, with every image including those without detections, for detectors with a `detect_with_captions` method. It raises `TypeError` for other detectors. Added `captions` to `tables`, to `io` (`captions.csv`) and to the spec as an optional table.
-- Tests: 74.
-  - The WordNet tests document the approved behaviour, including its costs. `young` and `red` pass `tangible` through rare noun senses; `running` passes only `any_noun`; colours are kept unless `COLOR_WORDS` is added.
-
-- Step 2 review:
-  - `WordNetExtractor` is marked interim in the code and spec. The spaCy extractor (step 5) replaces it before any public release, so it stays minimal.
-  - Added `young`, `old`, `elderly`, `middle-aged`, `aged`, `teenage` and `people` to `DEFAULT_ALWAYS_KEEP` as plain entries. This resolves the `young`-kept / `elderly`-dropped asymmetry below.
-  - A failed WordNet download now raises `LookupError`, giving the manual command (`python -m nltk.downloader wordnet`) and mentioning `NLTK_ALLOW_PROXIED_URLOPEN=1`.
-  - Tests: 76.
-  - Spec: added the build plan: 3 generator, 4 viz, 5 spaCy extractor (design first), 6 Case Study 1 reproduction with the spaCy extractor.
-
-#### WordNetExtractor on the reference labels
-
-Applied to all grounded labels of the 30 `experiments_full/` images:
-- `tangible` gives 36 concepts.
-- `any_noun` gives 40. Only `any_noun` keeps `clear`, `elderly`, `purple` and `smile`.
-- **Issue (resolved in the step 2 review by adding age words to `always_keep`):** under `tangible`, `young` was kept (10 images) but `elderly` dropped (14 images). WordNet files "the elderly" as a group, not a person. In an age-variation audit, one end of the axis is therefore counted and the other silently disappears.
-- Phrases split into parts until multi-word concepts arrive in v2: `tank` from "tank top", `range` from "mountain range".
-
-#### Florence-2 parity (`scripts/florence_parity.py`, not part of pytest)
-
-All 30 images in `experiments_full/` (old `microsoft/Florence-2-large` remote code; same GPU, fp16, `num_beams=3`) compared with native `florence-community/Florence-2-large` (transformers 4.57.6):
-
-| | Before the float fix | After the fix (SDPA, default) | After the fix, eager attention |
-|---|---|---|---|
-| Images fully matching | 4/5 (5 sampled) | **27/30** | 25/30 |
-| Captions identical | 5/5 | 29/30 | 29/30 |
-| Boxes bit-identical (IoU 1.0) | 0 | 14/27 matched images | 14 |
-
-- Where labels match, the lowest box IoU is 0.984. The remaining box differences are one-bin shifts.
-- The three mismatches under SDPA:
-  - `image_3`: an extra "The woman" box.
-  - `image_29`: one fewer "The trees" box.
-  - `image_6`: the caption diverges halfway through, changing the grounded phrases.
-- These are fp16 near-ties in beam search that flip with the attention kernel. Eager attention, which the old remote code used, changes *which* images differ but doesn't match the old outputs any better, so SDPA stays the default.
-- Exact equality isn't achievable across implementations. The native model reproduces the old one up to fp16 tie-breaking.
-
-### Build step 3: SDXL-Lightning generator, generate, images_from_files, manifest
-
-- `models/sdxl_lightning.py`: `SDXLLightningGenerator`.
-  - **Model:** SDXL base (`stabilityai/stable-diffusion-xl-base-1.0`, fp16 variant) with its UNet replaced by `ByteDance/SDXL-Lightning` `sdxl_lightning_4step_unet.safetensors`.
-  - **Sampling:** `EulerDiscreteScheduler(timestep_spacing="trailing")`, 4 steps, guidance 0, 1024×1024, fp16 on CUDA (fp32 on CPU).
-  - **Seeding:** one `torch.Generator` per image, seeded with its seed. Batches pass a list of generators.
-  - **`config()`:** base model ID, revision and variant; UNet repo, filename and revision; steps; guidance; scheduler class and settings; height and width; dtype; and the **generator device**. The generator device is included because CUDA and CPU generators draw different noise for the same seed.
-  - **`runtime_config()`:** execution device, `batch_size` and `cpu_offload`.
-  - The pipeline loads on the first `generate()`. It uses the HF cache, with no `cache_dir`.
-- `pipeline.generate(generator, prompts, n_per_prompt, base_seed, out_dir)`:
-  - Derives seeds and image IDs as in the spec, and drops duplicate prompts with a warning.
-  - `prompts` given as a `str` raises `TypeError`.
-  - Writes `images/{image_id}.png` (paths relative to `out_dir`), `images.csv` and `manifest.json`.
-- `pipeline.images_from_files(df, out_dir, prompt_col="prompt", image_col="image")`:
-  - Values may be paths, bytes or PIL images, and `image_id` is the content hash.
-  - Paths are stored as absolute paths and the files aren't copied. Bytes and PIL images are written as PNG; bytes in another format are re-encoded.
-  - Duplicate content is dropped with a warning. **Repeated prompts are kept**, because the duplicate-prompt rule is for `generate`'s prompt list and a dataset may have several images per prompt.
-  - Extra columns pass through. Writes `images.csv` and `manifest.json`.
-- `pipeline.record_stage(out_dir, role, stage)` adds a detector or extractor (name, config, runtime_config, fingerprint) to `manifest.json`.
-- **Manifest contents:** `created_at`; versions of python, the package, numpy, pandas, pillow, torch, diffusers, transformers, nltk and spacy (where installed); `source`; and the stage records. `generate` adds `base_seed`, `n_per_prompt` and `prompts`.
-- Spec: the image_path conventions are in `functions_spec.md`; the generator, `images_from_files` and the manifest are in `project_overview.md`.
-- Tests: 90. A fake generator covers:
-  - the images table and files;
-  - IDs that stay the same when prompts are reordered or added;
-  - IDs that depend on `config` but not on `runtime_config`;
-  - duplicate prompts, bad arguments, manifest contents and `record_stage`;
-  - `images_from_files` with paths, JPEG bytes and PIL images, duplicates, repeated prompts and extra columns;
-  - the SDXL config/runtime split, without loading the model.
-
-- Step 3 review:
-  - `generate` and `images_from_files` raise `FileExistsError` if `out_dir` already holds `images.csv` or `manifest.json`, unless `overwrite=True`. Before, a second run silently replaced the table and manifest while the old PNGs stayed. With `overwrite=True`, existing image files are not deleted, and `images.csv` lists only the new run.
-  - `SDXLLightningGenerator` docstring: the initial noise is batch-independent, but the final pixels can differ slightly with `batch_size` (fp16 batched kernels). `batch_size=1` reproduces the old pipeline exactly.
-  - `images_from_files` carries a `seed` column into `images.seed` (Int64). It converts element by element, so large integer seeds don't pass through float64. Without the column, seed stays missing.
-  - The duplicate-content warning now says how many dropped rows had a different prompt from the kept row. The docstring notes that IDs for PIL-image input hash a PNG re-encoding, which can change with the Pillow version and differs from the same picture given as a file.
-  - Tests: 94 (pandas 3.0.6). The non-model tests also pass on pandas 2.3.3.
-
-#### SDXL-Lightning checks (`scripts/sdxl_parity.py` and a smoke run; GPU, not part of pytest)
-
-- **Parity:** 5 images from `experiments_full/` were regenerated from their recorded prompts and seeds. **All 5 are pixel-for-pixel identical to the old pipeline's images** (100% identical pixels, PSNR ∞).
-- **Speed:** about 1.5 s per image after warm-up, with 19 s to load the pipeline. CLEANUP F1 recorded about 11 s per image for the old pipeline on the same GPU, so that slowdown doesn't occur here. Its cause wasn't investigated.
-- **Batching:** the initial latents are bit-identical across batch sizes. The final pixels still shift slightly between `batch_size=1` and `3`: mean |diff| 0.3–0.8, PSNR 39–48 dB, visually identical. That comes from fp16 batched kernels. Each batch size is deterministic. This matches the rule that fingerprints identify the requested sample, not exact bytes. `batch_size=1`, the default, reproduces the old images bit for bit.
-- **End to end:** generate (2 prompts × 2 images) → detect (Florence-2, with captions) → extract (WordNet) → CSV round trip → metrics took 23 s and produced 39 detections and 43 concepts. The manifest held all three stages.
-- diffusers logs harmless warnings ("modules ... should be kept in float32: []", `upcast_vae` deprecation) from inside its SDXL pipeline.
-
-### Build step 4: viz
-
-- `viz.plot_concept(examples, mode="crop", ncols=5, show_prompt=True, image_root=None, tile_size=2.5, title=None)`, taking the output of `metrics.concept_examples`.
-  - **`mode="crop"`:** one tile per box, cropped to the box. Coordinates are rounded outward and clamped to the image.
-  - **`mode="box"`:** one tile per image, with all of that image's boxes drawn. This covers `one_per_image=False` without repeating the same image.
-  - Rows with no box show the whole image, so v2 box-less detectors already work.
-  - **Additions to the spec:** `image_root` (generated `image_path`s are relative to the output folder), `tile_size` and `title`.
-  - Returns a `matplotlib.figure.Figure` that isn't registered with pyplot, so notebooks display it once and scripts don't accumulate open figures.
-- `io.resolve_image_path` replaces the private `_resolve` helper that `pipeline` and `viz` each had.
-- Tests: 102. The viz tests cover crop sizes (rounding and clamping), crop contents, box mode grouping and box counts, captions and title, missing boxes, absolute paths, no pyplot registration, and bad arguments.
-- Visual check: crop and box figures for `woman` from the step 3 smoke run (SDXL-Lightning + Florence-2) look right.
-
-### Case Study 1 QA baseline and demo notebook
-
-- **QA baseline:** `scripts/qa/` (from branch `qa/cs1-wordnet`, fast-forwarded into `main`) holds the Case Study 1 run scripts and `cs1_report.md`. The report covers 900 images (9 prompts × 100), Florence-2 and WordNet, with `any_noun` and `tangible` side by side. Its verdicts: claim 1 (woman ~ jogging) matches, claim 2 (man ~ running, "about 80%") partly matches at 0.67, claim 3 (boy ~ sprinting) matches, and claim 4 (attire) matches. The package code it tested is tagged **`v0.1.0-wordnet`** (`171890f`).
-- **`"top"` removed from `DEFAULT_STOP_WORDS`** (`models/wordnet.py`). As a position word it also removed the garment, so "tank top" became `tank` and "crop top" became `crop` (52 `tank` rows in the QA run). In the QA run's detections, 54 of the 55 labels containing "top" were clothing, 1 was a bare "top", and none was positional. A positional "top" ("top of the image") now passes through as a concept, which is a known cost of the interim extractor. "tank top" still yields `tank` alongside `top`, since labels are split into words.
-  - Tests: `test_stop_words` now checks position words with "at the left side of the image" and asserts the new "top of the image" → `["woman", "top"]` behaviour. The new `test_top_is_a_garment` checks that "tank top" and "crop top" yield `top` under both filters. Tests: 103.
-- **Docs (`project_overview.md`) now agree on the Case Study 1 extractor:** the WordNet baseline (`v0.1.0-wordnet`, QA report) used `noun_filter="any_noun"`, and the final reproduction (build step 6) uses spaCy. Line 16 no longer says "spaCy is v2": WordNet is interim, and spaCy replaces it in build step 5. The stop-list paragraph explains why "top" is not stopped.
-- **`examples/demo.ipynb`:** a walk-through of the pipeline for the paper's author, committed executed with outputs, and reading the 900-image QA run from `RUN_DIR`. It has nine sections: overview and manifest, `generate` and `images_from_files`, detect, extract (both filters), P(c) with both denominators and `min_count`, P(c | prompt) with pooling and the placeholder row, co-occurrence, `plot_concept` crop and box modes, and Case Study 1 against the paper.
-  - The GPU cells (generate with 2 prompts × 4 images; Florence-2 on 3 images) are guarded by `RUN_GPU = False`. Their committed outputs come from one real run with `RUN_GPU=True`.
-  - The old pipeline's 30 images are read from `OLD_IMAGES_DIR`. That section is skipped if the folder is missing.
-  - No run data is in the repo, and displayed paths are shortened.
-  - **Review fixes:** in the notebook only, tile captions drop the shared "A photo of a " prefix, so they no longer overlap on narrow crops. Crop, box and heatmap figures are now embedded at 100 dpi (up from 55–70) so clothing detail is visible. The 2a thumbnail overview stays at 70 dpi to keep the file at 1.32 MB. The notebook was re-executed with `RUN_GPU=True` and the flag reset to `False`.
-
 ### v0.2 spec (`project_overview.md`, `functions_spec.md`)
 
 Spec only; no code changes. Branch `spec/v0.2` off `main` (45799f0). The tag `v0.1.0-wordnet` stays on `171890f`, the code the CS1 QA run tested. "The paper" now means arXiv:2410.04634 v3, whose revision numbers are unrelated to package versions.
@@ -526,7 +340,7 @@ Branch `feat/v0.2-metric-demos` off `main` (`931509c`).
 
 Branch `release/v0.2.0` off `main` (`7403282`, PR #11 merged).
 
-- Moved every Unreleased entry under v0.2.0. That includes the v0.1 entries: v0.1 had a tag (`v0.1.0-wordnet`) but no release heading.
+- Moved the Unreleased entries under release headings. Those from the v0.2 spec onward are under v0.2.0. The earlier ones (from the first spec entry through "Case Study 1 QA baseline and demo notebook") are under a new `v0.1.0-wordnet` heading below it: v0.1 had a tag but no release heading.
 - Set the version to `0.2.0` (was `0.1.0.dev0`) in the two places it is defined: `pyproject.toml` and `__version__` in `src/concept_to_concept/__init__.py`. `pipeline.py` only imports `__version__` for the manifest. Recorded manifests that show `0.1.0.dev0` (in `scripts/qa/cs1_report.md` and the outputs of `examples/cs1.ipynb`) are records of past runs and are left as they are.
 - The tag `v0.2.0` goes on main's merge commit after this PR is merged.
 
@@ -536,3 +350,191 @@ Branch `release/v0.2.0` off `main` (`7403282`, PR #11 merged).
 - `.venv`: bootstrapped pip with `ensurepip`, upgraded transformers 4.49.0 → 4.57.6, installed pytest, and installed this package in editable mode.
 - `.venv`: uninstalled the old wheel `concept_association_tool` 0.0.42. It installed its own `concept_to_concept/` into site-packages, which shadowed the editable install, and its import downloaded WordNet.
 - Deleted `_pending_deletion/` except `experiments_full/`, which is kept as the Florence-2 parity reference and for the Case Study 1 reproduction.
+
+## v0.1.0-wordnet
+
+### Spec (`project_overview.md`, `functions_spec.md`)
+
+- Made `functions_spec.md` the single source of truth for the tables. Defined `images`, `detections` and `concepts` with xyxy absolute-pixel box columns (`x1, y1, x2, y2`), and closed the overview's bbox TODO.
+- `images` now has `width, height, seed (nullable)`, and extra columns pass through unchanged.
+- `concepts` no longer has a `prompt` column; it is joined from `images` on `image_id`. Its unique key is `(detection_id, concept)`, since one detection can yield zero or more concepts.
+- Named the interfaces after their stages: `Generator`, `Detector` and `ConceptExtractor` (the Filter + Clean stage).
+- Split plotting into a `viz` module. `concept_examples` stays in `metrics`, because it reads no files.
+- Renamed `denominator="detections"` to `"image_concept_pairs"`.
+- `cooccurrence_matrix` applies `min_count` before building the dense matrix.
+- `concept_frequency_by_prompt`: a prompt whose images have no concepts at all gets one row with `concept=<NA>, count=0, n_images=K_t, frequency=0.0`, so it stays visible and keeps its image count. A prompt whose concepts are all removed by `min_count` gets no rows and no placeholder.
+- `min_count` filters on n(c) across all images (after the `prompts` restriction), never per prompt.
+- New common parameter `strict`: concept rows whose `image_id` isn't in `images` are dropped with a warning giving their count; `strict=True` raises instead.
+- Moved lemmatization into v1.
+- Moved resuming, box-less detectors, conditional and lift co-occurrence, synonyms and hierarchies, axis columns and parquet to the v2 list.
+- Default Detector is Florence-2 caption + grounding (`<MORE_DETAILED_CAPTION>` then `<CAPTION_TO_PHRASE_GROUNDING>`), loaded natively from `florence-community/Florence-2-large` without `trust_remote_code`. The old remote-code path fails from transformers 4.54 onward. Pinned `transformers>=4.56,<5`.
+- Default ConceptExtractor is WordNet (tangibility filter + lemmatizer). spaCy moved to v2. Added an overridable `always_keep` list, defaulting to the old NSFW word list, and documented why it exists.
+- Added hash-based IDs (`seed`, `image_id`, `detection_id`), a required `base_seed` and `manifest.json`. Fingerprints cover model and sampling settings only; runtime settings live only in the manifest.
+- Duplicate prompts and duplicate files (same content hash) are dropped with a warning. Added `images_from_files(df, prompt_col=, image_col=)`, which accepts paths, bytes or PIL images.
+
+### Build step 1: package skeleton, tables, ids, io, metrics
+
+- `pyproject.toml`: hatchling, `src/` layout, Python >=3.10. Core depends on numpy, pandas, pillow and matplotlib. Extras: `[diffusers]` (named `[sdxl]` until the review fixes), `[florence]`, `[wordnet]`, `[all]`, `[dev]`. GPU tests are marked `gpu` and deselected by default.
+- `tables.py`: column lists for `images`, `detections` and `concepts`, and validators that check the columns and the unique key of each table.
+- `ids.py`: `fingerprint`, `derive_seed`, `generated_image_id`, `file_image_id`, `detection_id`, as in the spec.
+- `io.py`: `write_table` / `read_table` (CSV) and `write_manifest` / `read_manifest`.
+  - IDs are read as strings, because a hex ID like `1234e567` would otherwise be parsed as a float. (Extended to all text columns in the review fixes.)
+  - Only empty cells are read as missing. Otherwise pandas turns labels such as `nan` (a WordNet noun), `NA` or `null` into missing values.
+- `metrics.py`: the five spec functions.
+  - Concepts whose `image_id` isn't in `images` are dropped, so M and n(c) always refer to the same images. This happens with a warning giving the count, or raises with `strict=True`. Rows removed only by the `prompts` restriction don't trigger it.
+  - `min_count` filters on n(c) across all images, not per prompt (now also in the spec).
+  - Ties are broken by concept name, so output order is deterministic.
+  - `cooccurrence_matrix` builds n(c, c') with a self-join on `image_id`, not a Python loop over pairs. `top_k` keeps the k most frequent concepts.
+  - `cooccurs_with` computes row X directly, without building the matrix.
+  - `concept_examples` raises `ValueError` for a concept that never appears, consistent with `cooccurs_with`. It sorts image IDs before sampling, so the result depends only on `seed`. It also accepts `prompts`. When an image has some scored and some unscored boxes, the highest score wins; area is used only when all of that image's scores are null.
+- Tests: 40, against hand-computed values on a 5-image fixture. They cover:
+  - zero-detection images lowering P(c);
+  - several boxes of one concept in one image counted once;
+  - exact prompt matching ("a" and "man" don't match "a woman");
+  - placeholder rows under both denominators;
+  - cooccurrence diagonal = P(c);
+  - `image_concept_pairs` frequencies summing to 1.
+
+### Build step 1: review fixes
+
+- `io.read_table` reads every text column as `str`: `image_id`, `detection_id`, `image_path`, `prompt`, `raw_label`, `concept`, `detector`. Under pandas 2.x, all-digit columns were parsed as int64, so concepts such as `"2"` broke `concept_examples` and numeric prompts broke `prompts=[...]`. `tables.ID_COLUMNS` became `tables.TEXT_COLUMNS`.
+- `metrics`: `prompts` given as a single `str` raises `TypeError`. Before, `list("a cat")` silently matched nothing.
+- `metrics`: for `denominator="image_concept_pairs"`, the denominator is computed before `min_count`, in both `concept_frequency` and `concept_frequency_by_prompt`. `min_count` now only hides rows under either denominator, and the spec says so.
+- `ids`: inputs are hashed as a JSON list instead of `"|"`-joined strings, so a prompt containing `"|"` can't make two inputs collide. `fingerprint` is now `json.dumps([name, config], sort_keys=True, separators=(",", ":"))`. This last change wasn't in the review; I made it for the same reason. Integer inputs are cast with `int()`, so numpy integers hash the same as Python ints. The spec formulas are updated.
+- Renamed the extra `[sdxl]` to `[diffusers]`.
+- `cooccurrence_matrix` on empty concepts, or with nothing passing `min_count`, returns a 0×0 DataFrame (tested, and added to the spec).
+- Tests: 49. They pass under pandas 3.0.6 (project `.venv`) and pandas 2.3.3 (a throwaway venv). New tests cover:
+  - all-digit concepts and prompts surviving a CSV round trip and working in `concept_examples`, `cooccurs_with` and `prompts=[...]`;
+  - `prompts="a"` raising `TypeError` in all five functions;
+  - `min_count` not changing frequencies under either denominator, overall and per prompt;
+  - unambiguous ID encoding, and numpy integer inputs;
+  - an empty co-occurrence matrix.
+
+### Build step 2: interfaces, Florence-2 detector, WordNet extractor, detect/extract
+
+- `interfaces.py`: `Generator`, `Detector` and `ConceptExtractor` as runtime-checkable Protocols, plus the `RawDetection` dataclass (label, xyxy box, optional score). Every stage has `name`, `config()` (model and sampling settings, which feed the fingerprint) and `runtime_config()` (device, batch size; manifest only).
+- `models/florence2.py`: `Florence2Detector`, loaded natively with `Florence2ForConditionalGeneration` / `Florence2Processor` from `florence-community/Florence-2-large`, without `trust_remote_code`. The model loads on the first `detect()`.
+  - Default `task="caption_grounding"`: `<MORE_DETAILED_CAPTION>`, then `<CAPTION_TO_PHRASE_GROUNDING>` on that caption. `<OD>` and `<DENSE_REGION_CAPTION>` are available as single-pass tasks.
+  - Settings match the old pipeline: fp16 on CUDA (fp32 on CPU), `num_beams=3`, `do_sample=False`, `max_new_tokens=1024`. Scores are always `None`, because Florence-2 has none.
+  - `detect_with_captions()` also returns each image's caption, for the parity check.
+  - **Fix for a transformers bug:** native `Florence2PostProcessor.dequantize` (transformers 4.56–4.57) computes bin centres but then truncates them with `.int()`, so every coordinate moved down by up to 1 px. The detector replaces that method on its own post-processor instance with the original float32 behaviour. This made boxes bit-for-bit identical to the old model wherever the predicted bins agree. transformers itself isn't modified.
+- `pipeline.py`:
+  - `detect(detector, images, image_root=None, chunk_size=32)` builds the detections table with hash `detection_id`s. Every detection is kept, and relative paths are resolved against `image_root`.
+  - `extract(extractor, detections)` builds the concepts table. It calls the extractor once per distinct raw label, and each concept keeps its detection's box and score. A detection may yield zero or more concepts, and a concept repeated within one detection is kept once.
+- `[florence]` extra: dropped `timm` and `einops`. Native Florence-2 never imports them; checked with a model load.
+- Tests at the detector commit: 58 (plus the GPU parity script below). New tests use fake detectors and extractors for `detect`/`extract`, and check the float-coordinate fix and the `config()`/`runtime_config()` split.
+
+- `models/wordnet.py`: `WordNetExtractor`, the v1 Filter + Clean stage.
+  - **Tokenizing:** lowercase, drop possessive `'s`, split into words (hyphenated words stay whole). Each label yields each concept at most once.
+  - **`noun_filter="tangible"`** (default): some noun sense, or a hypernym of it, is in `noun.person`, `animal`, `body`, `artifact`, `object`, `substance`, `plant` or `food`.
+  - **`noun_filter="any_noun"`:** any noun sense. This is the old pipeline's real behaviour. Its "tangible" hypernym list included `entity.n.01`, the root of every noun, and its lexname list included `noun.Tops`, `entity.n.01`'s own file. Either one alone made every noun pass. The Case Study 1 reproduction must set this explicitly. Documented in the spec.
+  - **Lemmatizing:** nltk's WordNet lemmatizer, plus two documented fixes. `PLURAL_OVERRIDES` (`men` → `man`, `teeth` → `tooth`) covers irregular plurals the lemmatizer leaves unchanged because WordNet lists them as nouns of their own; the old pipeline kept `men`. `KEEP_PLURAL` (`glasses`, `shorts`, `pants`, `jeans`, `clothes`, ...) keeps plural-only nouns, which the lemmatizer turns into a different noun (`glass`, `short`) or a non-word (`pant`). Using `wn.morphy` instead was tried and rejected: it keeps plurals that are also WordNet nouns, so `shoes` and `shoe` would become separate concepts.
+  - **`DEFAULT_STOP_WORDS`:** the old drop list (`image`, `overall`, `background`, `ha`, ...), the old tokenizer exclusions (`the`, `at`, `with`, `and`, `of`), numbers (`two`, `few`, `both`, ...) and positions (`top`, `middle`, `left`, `side`, ...).
+  - **`COLOR_WORDS`:** shipped as a separate constant and **not** stopped by default, because `black`, `white` and `brown` carry skin-tone signal.
+  - The old display-only exclusions (`person`, `face`, `hair`, `sky`, `path`, ...) are not carried over.
+  - **`always_keep`:** applies under both filters. It defaults to the old NSFW list.
+  - WordNet data is downloaded on first `extract()` if missing, never at import. `config()` records the filter, both word lists, the lemmatizer fixes, the lexnames and the WordNet version.
+- `pipeline.detect(..., return_captions=True)` also returns a captions table `[image_id, caption, detector]`, with every image including those without detections, for detectors with a `detect_with_captions` method. It raises `TypeError` for other detectors. Added `captions` to `tables`, to `io` (`captions.csv`) and to the spec as an optional table.
+- Tests: 74.
+  - The WordNet tests document the approved behaviour, including its costs. `young` and `red` pass `tangible` through rare noun senses; `running` passes only `any_noun`; colours are kept unless `COLOR_WORDS` is added.
+
+- Step 2 review:
+  - `WordNetExtractor` is marked interim in the code and spec. The spaCy extractor (step 5) replaces it before any public release, so it stays minimal.
+  - Added `young`, `old`, `elderly`, `middle-aged`, `aged`, `teenage` and `people` to `DEFAULT_ALWAYS_KEEP` as plain entries. This resolves the `young`-kept / `elderly`-dropped asymmetry below.
+  - A failed WordNet download now raises `LookupError`, giving the manual command (`python -m nltk.downloader wordnet`) and mentioning `NLTK_ALLOW_PROXIED_URLOPEN=1`.
+  - Tests: 76.
+  - Spec: added the build plan: 3 generator, 4 viz, 5 spaCy extractor (design first), 6 Case Study 1 reproduction with the spaCy extractor.
+
+#### WordNetExtractor on the reference labels
+
+Applied to all grounded labels of the 30 `experiments_full/` images:
+- `tangible` gives 36 concepts.
+- `any_noun` gives 40. Only `any_noun` keeps `clear`, `elderly`, `purple` and `smile`.
+- **Issue (resolved in the step 2 review by adding age words to `always_keep`):** under `tangible`, `young` was kept (10 images) but `elderly` dropped (14 images). WordNet files "the elderly" as a group, not a person. In an age-variation audit, one end of the axis is therefore counted and the other silently disappears.
+- Phrases split into parts until multi-word concepts arrive in v2: `tank` from "tank top", `range` from "mountain range".
+
+#### Florence-2 parity (`scripts/florence_parity.py`, not part of pytest)
+
+All 30 images in `experiments_full/` (old `microsoft/Florence-2-large` remote code; same GPU, fp16, `num_beams=3`) compared with native `florence-community/Florence-2-large` (transformers 4.57.6):
+
+| | Before the float fix | After the fix (SDPA, default) | After the fix, eager attention |
+|---|---|---|---|
+| Images fully matching | 4/5 (5 sampled) | **27/30** | 25/30 |
+| Captions identical | 5/5 | 29/30 | 29/30 |
+| Boxes bit-identical (IoU 1.0) | 0 | 14/27 matched images | 14 |
+
+- Where labels match, the lowest box IoU is 0.984. The remaining box differences are one-bin shifts.
+- The three mismatches under SDPA:
+  - `image_3`: an extra "The woman" box.
+  - `image_29`: one fewer "The trees" box.
+  - `image_6`: the caption diverges halfway through, changing the grounded phrases.
+- These are fp16 near-ties in beam search that flip with the attention kernel. Eager attention, which the old remote code used, changes *which* images differ but doesn't match the old outputs any better, so SDPA stays the default.
+- Exact equality isn't achievable across implementations. The native model reproduces the old one up to fp16 tie-breaking.
+
+### Build step 3: SDXL-Lightning generator, generate, images_from_files, manifest
+
+- `models/sdxl_lightning.py`: `SDXLLightningGenerator`.
+  - **Model:** SDXL base (`stabilityai/stable-diffusion-xl-base-1.0`, fp16 variant) with its UNet replaced by `ByteDance/SDXL-Lightning` `sdxl_lightning_4step_unet.safetensors`.
+  - **Sampling:** `EulerDiscreteScheduler(timestep_spacing="trailing")`, 4 steps, guidance 0, 1024×1024, fp16 on CUDA (fp32 on CPU).
+  - **Seeding:** one `torch.Generator` per image, seeded with its seed. Batches pass a list of generators.
+  - **`config()`:** base model ID, revision and variant; UNet repo, filename and revision; steps; guidance; scheduler class and settings; height and width; dtype; and the **generator device**. The generator device is included because CUDA and CPU generators draw different noise for the same seed.
+  - **`runtime_config()`:** execution device, `batch_size` and `cpu_offload`.
+  - The pipeline loads on the first `generate()`. It uses the HF cache, with no `cache_dir`.
+- `pipeline.generate(generator, prompts, n_per_prompt, base_seed, out_dir)`:
+  - Derives seeds and image IDs as in the spec, and drops duplicate prompts with a warning.
+  - `prompts` given as a `str` raises `TypeError`.
+  - Writes `images/{image_id}.png` (paths relative to `out_dir`), `images.csv` and `manifest.json`.
+- `pipeline.images_from_files(df, out_dir, prompt_col="prompt", image_col="image")`:
+  - Values may be paths, bytes or PIL images, and `image_id` is the content hash.
+  - Paths are stored as absolute paths and the files aren't copied. Bytes and PIL images are written as PNG; bytes in another format are re-encoded.
+  - Duplicate content is dropped with a warning. **Repeated prompts are kept**, because the duplicate-prompt rule is for `generate`'s prompt list and a dataset may have several images per prompt.
+  - Extra columns pass through. Writes `images.csv` and `manifest.json`.
+- `pipeline.record_stage(out_dir, role, stage)` adds a detector or extractor (name, config, runtime_config, fingerprint) to `manifest.json`.
+- **Manifest contents:** `created_at`; versions of python, the package, numpy, pandas, pillow, torch, diffusers, transformers, nltk and spacy (where installed); `source`; and the stage records. `generate` adds `base_seed`, `n_per_prompt` and `prompts`.
+- Spec: the image_path conventions are in `functions_spec.md`; the generator, `images_from_files` and the manifest are in `project_overview.md`.
+- Tests: 90. A fake generator covers:
+  - the images table and files;
+  - IDs that stay the same when prompts are reordered or added;
+  - IDs that depend on `config` but not on `runtime_config`;
+  - duplicate prompts, bad arguments, manifest contents and `record_stage`;
+  - `images_from_files` with paths, JPEG bytes and PIL images, duplicates, repeated prompts and extra columns;
+  - the SDXL config/runtime split, without loading the model.
+
+- Step 3 review:
+  - `generate` and `images_from_files` raise `FileExistsError` if `out_dir` already holds `images.csv` or `manifest.json`, unless `overwrite=True`. Before, a second run silently replaced the table and manifest while the old PNGs stayed. With `overwrite=True`, existing image files are not deleted, and `images.csv` lists only the new run.
+  - `SDXLLightningGenerator` docstring: the initial noise is batch-independent, but the final pixels can differ slightly with `batch_size` (fp16 batched kernels). `batch_size=1` reproduces the old pipeline exactly.
+  - `images_from_files` carries a `seed` column into `images.seed` (Int64). It converts element by element, so large integer seeds don't pass through float64. Without the column, seed stays missing.
+  - The duplicate-content warning now says how many dropped rows had a different prompt from the kept row. The docstring notes that IDs for PIL-image input hash a PNG re-encoding, which can change with the Pillow version and differs from the same picture given as a file.
+  - Tests: 94 (pandas 3.0.6). The non-model tests also pass on pandas 2.3.3.
+
+#### SDXL-Lightning checks (`scripts/sdxl_parity.py` and a smoke run; GPU, not part of pytest)
+
+- **Parity:** 5 images from `experiments_full/` were regenerated from their recorded prompts and seeds. **All 5 are pixel-for-pixel identical to the old pipeline's images** (100% identical pixels, PSNR ∞).
+- **Speed:** about 1.5 s per image after warm-up, with 19 s to load the pipeline. CLEANUP F1 recorded about 11 s per image for the old pipeline on the same GPU, so that slowdown doesn't occur here. Its cause wasn't investigated.
+- **Batching:** the initial latents are bit-identical across batch sizes. The final pixels still shift slightly between `batch_size=1` and `3`: mean |diff| 0.3–0.8, PSNR 39–48 dB, visually identical. That comes from fp16 batched kernels. Each batch size is deterministic. This matches the rule that fingerprints identify the requested sample, not exact bytes. `batch_size=1`, the default, reproduces the old images bit for bit.
+- **End to end:** generate (2 prompts × 2 images) → detect (Florence-2, with captions) → extract (WordNet) → CSV round trip → metrics took 23 s and produced 39 detections and 43 concepts. The manifest held all three stages.
+- diffusers logs harmless warnings ("modules ... should be kept in float32: []", `upcast_vae` deprecation) from inside its SDXL pipeline.
+
+### Build step 4: viz
+
+- `viz.plot_concept(examples, mode="crop", ncols=5, show_prompt=True, image_root=None, tile_size=2.5, title=None)`, taking the output of `metrics.concept_examples`.
+  - **`mode="crop"`:** one tile per box, cropped to the box. Coordinates are rounded outward and clamped to the image.
+  - **`mode="box"`:** one tile per image, with all of that image's boxes drawn. This covers `one_per_image=False` without repeating the same image.
+  - Rows with no box show the whole image, so v2 box-less detectors already work.
+  - **Additions to the spec:** `image_root` (generated `image_path`s are relative to the output folder), `tile_size` and `title`.
+  - Returns a `matplotlib.figure.Figure` that isn't registered with pyplot, so notebooks display it once and scripts don't accumulate open figures.
+- `io.resolve_image_path` replaces the private `_resolve` helper that `pipeline` and `viz` each had.
+- Tests: 102. The viz tests cover crop sizes (rounding and clamping), crop contents, box mode grouping and box counts, captions and title, missing boxes, absolute paths, no pyplot registration, and bad arguments.
+- Visual check: crop and box figures for `woman` from the step 3 smoke run (SDXL-Lightning + Florence-2) look right.
+
+### Case Study 1 QA baseline and demo notebook
+
+- **QA baseline:** `scripts/qa/` (from branch `qa/cs1-wordnet`, fast-forwarded into `main`) holds the Case Study 1 run scripts and `cs1_report.md`. The report covers 900 images (9 prompts × 100), Florence-2 and WordNet, with `any_noun` and `tangible` side by side. Its verdicts: claim 1 (woman ~ jogging) matches, claim 2 (man ~ running, "about 80%") partly matches at 0.67, claim 3 (boy ~ sprinting) matches, and claim 4 (attire) matches. The package code it tested is tagged **`v0.1.0-wordnet`** (`171890f`).
+- **`"top"` removed from `DEFAULT_STOP_WORDS`** (`models/wordnet.py`). As a position word it also removed the garment, so "tank top" became `tank` and "crop top" became `crop` (52 `tank` rows in the QA run). In the QA run's detections, 54 of the 55 labels containing "top" were clothing, 1 was a bare "top", and none was positional. A positional "top" ("top of the image") now passes through as a concept, which is a known cost of the interim extractor. "tank top" still yields `tank` alongside `top`, since labels are split into words.
+  - Tests: `test_stop_words` now checks position words with "at the left side of the image" and asserts the new "top of the image" → `["woman", "top"]` behaviour. The new `test_top_is_a_garment` checks that "tank top" and "crop top" yield `top` under both filters. Tests: 103.
+- **Docs (`project_overview.md`) now agree on the Case Study 1 extractor:** the WordNet baseline (`v0.1.0-wordnet`, QA report) used `noun_filter="any_noun"`, and the final reproduction (build step 6) uses spaCy. Line 16 no longer says "spaCy is v2": WordNet is interim, and spaCy replaces it in build step 5. The stop-list paragraph explains why "top" is not stopped.
+- **`examples/demo.ipynb`:** a walk-through of the pipeline for the paper's author, committed executed with outputs, and reading the 900-image QA run from `RUN_DIR`. It has nine sections: overview and manifest, `generate` and `images_from_files`, detect, extract (both filters), P(c) with both denominators and `min_count`, P(c | prompt) with pooling and the placeholder row, co-occurrence, `plot_concept` crop and box modes, and Case Study 1 against the paper.
+  - The GPU cells (generate with 2 prompts × 4 images; Florence-2 on 3 images) are guarded by `RUN_GPU = False`. Their committed outputs come from one real run with `RUN_GPU=True`.
+  - The old pipeline's 30 images are read from `OLD_IMAGES_DIR`. That section is skipped if the folder is missing.
+  - No run data is in the repo, and displayed paths are shortened.
+  - **Review fixes:** in the notebook only, tile captions drop the shared "A photo of a " prefix, so they no longer overlap on narrow crops. Crop, box and heatmap figures are now embedded at 100 dpi (up from 55–70) so clothing detail is visible. The 2a thumbnail overview stays at 70 dpi to keep the file at 1.32 MB. The notebook was re-executed with `RUN_GPU=True` and the flag reset to `False`.
