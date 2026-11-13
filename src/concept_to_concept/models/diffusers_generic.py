@@ -125,9 +125,11 @@ class DiffusersGenerator:
         return self._pipeline_cls
 
     def safety_checker_source(self) -> dict[str, Any] | None:
-        """The model's own StableDiffusionSafetyChecker ({model_id, revision, subfolder}), or None.
+        """The model's own StableDiffusionSafetyChecker ({model_id, revision, subfolder, variant}),
+        or None.
 
-        Read from model_index.json. NotImplementedError for a checker of another class.
+        Read from model_index.json. variant is this generator's, so the checker loads the same
+        weights file variant as the pipeline. NotImplementedError for a checker of another class.
         """
         self._pipeline_class()
         entry = self._safety_checker_entry
@@ -137,7 +139,12 @@ class DiffusersGenerator:
             raise NotImplementedError(
                 f"{self.model_id} ships a {entry[-1]} safety checker; v0.3 supports only StableDiffusionSafetyChecker"
             )
-        return {"model_id": self.model_id, "revision": self.revision, "subfolder": "safety_checker"}
+        return {
+            "model_id": self.model_id,
+            "revision": self.revision,
+            "subfolder": "safety_checker",
+            "variant": self.variant,
+        }
 
     def to(self, device: str) -> None:
         """Move the loaded pipeline's weights (pipeline.generate_and_detect, residency="swap").

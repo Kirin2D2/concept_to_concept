@@ -28,8 +28,12 @@ CHECKER_CLASS = "StableDiffusionSafetyChecker"
 class SDSafetyChecker:
     """Flag images with StableDiffusionSafetyChecker. check() returns one bool per image.
 
-    The weights load on the first call to check(). It runs in float16 on CUDA and float32 on
-    CPU, batch_size images at a time (a runtime setting).
+    The weights load on load() or, at the latest, the first call to check()
+    (generate_and_detect calls load() before it writes anything). It runs in float16 on CUDA
+    and float32 on CPU, batch_size images at a time (a runtime setting).
+
+    variant selects a weights file variant (e.g. "fp16" for safety_checker/model.fp16.safetensors),
+    as for the generator that ships the checker; None loads the default file.
     """
 
     name = "sd-safety-checker"
@@ -40,6 +44,7 @@ class SDSafetyChecker:
         revision: str | None = DEFAULT_REVISION,
         safety_checker_subfolder: str = "safety_checker",
         feature_extractor_subfolder: str = "feature_extractor",
+        variant: str | None = None,
         device: str | None = None,
         batch_size: int = 8,
     ):
@@ -49,6 +54,7 @@ class SDSafetyChecker:
         self.revision = revision
         self.safety_checker_subfolder = safety_checker_subfolder
         self.feature_extractor_subfolder = feature_extractor_subfolder
+        self.variant = variant
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.dtype = "float16" if self.device.startswith("cuda") else "float32"
         self.batch_size = batch_size
@@ -62,6 +68,7 @@ class SDSafetyChecker:
             "revision": self.revision,
             "safety_checker_subfolder": self.safety_checker_subfolder,
             "feature_extractor_subfolder": self.feature_extractor_subfolder,
+            "variant": self.variant,
             "class": CHECKER_CLASS,
             "dtype": self.dtype,
             "always_on": True,
@@ -70,7 +77,8 @@ class SDSafetyChecker:
     def runtime_config(self) -> dict[str, Any]:
         return {"device": self.device, "batch_size": self.batch_size}
 
-    def _load(self) -> None:
+    def load(self) -> None:
+        """Load the weights onto self.device, if not loaded yet."""
         if self._model is not None:
             return
         import torch
@@ -85,6 +93,7 @@ class SDSafetyChecker:
                 self.model_id,
                 subfolder=self.safety_checker_subfolder,
                 revision=self.revision,
+                variant=self.variant,
                 torch_dtype=getattr(torch, self.dtype),
             )
             .to(self.device)
@@ -105,7 +114,7 @@ class SDSafetyChecker:
         import numpy as np
         import torch
 
-        self._load()
+        self.load()
         flags: list[bool] = []
         for start in range(0, len(images), self.batch_size):
             batch = [image.convert("RGB") for image in images[start : start + self.batch_size]]

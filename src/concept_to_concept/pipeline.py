@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import platform
+import re
 import subprocess
 import warnings
 from collections.abc import Sequence
@@ -128,29 +129,52 @@ def record_stage(out_dir: str | Path, role: str, stage: Detector | ConceptExtrac
     return manifest
 
 
-def _check_out_dir(
-    out_dir: Path,
-    overwrite: bool,
-    names: Sequence[str] = (tables_io.TABLE_FILES["images"], tables_io.MANIFEST_FILE),
-) -> None:
+# images/{image_id}.png as the package writes it: image IDs are 16 hex digits (ids.py).
+_IMAGE_FILE = re.compile(r"[0-9a-f]{16}\.png")
+
+
+def _package_files(out_dir: Path) -> list[Path]:
+    """The files in out_dir that the package writes: images.csv, detections.csv, concepts.csv,
+    captions.csv, manifest.json, and images/{image_id}.png. Nothing else in out_dir is listed."""
+    names = (*tables_io.TABLE_FILES.values(), tables_io.MANIFEST_FILE)
+    found = [out_dir / name for name in names if (out_dir / name).is_file()]
+    image_dir = out_dir / IMAGE_DIR
+    if image_dir.is_dir():
+        found += sorted(p for p in image_dir.iterdir() if p.is_file() and _IMAGE_FILE.fullmatch(p.name))
+    return found
+
+
+def _check_out_dir(out_dir: Path, overwrite: bool) -> list[Path]:
     """Refuse to start a run over an earlier one (v1 has no resume).
 
-    With overwrite=True, the run replaces those files. Image files already in out_dir/images are
-    not deleted; images.csv lists only this run's images.
+    Raises FileExistsError if out_dir holds any file the package writes (_package_files),
+    unless overwrite=True. Returns those files; with overwrite=True the caller deletes them
+    (_remove) before writing, so no table, manifest or image of the earlier run is left next
+    to the new one. Other files in out_dir are never touched.
     """
-    existing = [name for name in names if (out_dir / name).exists()]
+    existing = _package_files(out_dir)
     if existing and not overwrite:
         incomplete = ""
-        if tables_io.MANIFEST_FILE in existing:
+        if (out_dir / tables_io.MANIFEST_FILE) in existing:
             try:
                 if tables_io.read_manifest(out_dir).get("complete") is False:
                     incomplete = " (an incomplete run: its manifest says complete: false)"
             except ValueError:
                 pass
+        listed = [p.name for p in existing if p.parent == out_dir]
+        n_images = len(existing) - len(listed)
+        if n_images:
+            listed.append(f"{n_images} image files in {IMAGE_DIR}/")
         raise FileExistsError(
-            f"{out_dir} already holds {' and '.join(existing)} from an earlier run{incomplete}; "
-            "use a new out_dir or pass overwrite=True"
+            f"{out_dir} already holds {', '.join(listed)} from an earlier run{incomplete}; "
+            "use a new out_dir or pass overwrite=True, which deletes them"
         )
+    return existing
+
+
+def _remove(files: Sequence[Path]) -> None:
+    for path in files:
+        path.unlink(missing_ok=True)
 
 
 def _unique_prompts(prompts: Sequence[str]) -> list[str]:
@@ -166,8 +190,6 @@ def _unique_prompts(prompts: Sequence[str]) -> list[str]:
     return unique
 
 
-# Every file a generate_and_detect run writes besides images/.
-_RUN_FILES = (*(tables_io.TABLE_FILES[t] for t in ("images", "detections", "captions")), tables_io.MANIFEST_FILE)
 SAVE_OPTIONS = ("none", "unflagged")
 RESIDENCY_OPTIONS = ("resident", "swap")
 
@@ -189,8 +211,20 @@ def _load_safety_checker(generator: Generator, device: str | None) -> Any:
         model_id=source["model_id"],
         revision=source["revision"],
         safety_checker_subfolder=source["subfolder"],
+        variant=source.get("variant"),
         device=device,
     )
+
+
+def _move_to_cpu(*stages: Any) -> None:
+    """Best effort, after a failed swap-mode chunk: put every model back in CPU RAM, where swap
+    keeps them between chunks. A failed move is logged, not raised, so it can't hide the error
+    that stopped the run."""
+    for stage in stages:
+        try:
+            stage.to("cpu")
+        except Exception:
+            logger.warning("generate_and_detect: couldn't move %s back to cpu", stage.name, exc_info=True)
 
 
 def _swap_devices(generator: Generator, detector: Detector) -> tuple[str, str]:
@@ -247,12 +281,17 @@ def generate_and_detect(
     sd_checker_flagged is True. Its detections, from the unfiltered image, are kept.
 
     residency="resident" keeps every model on its device; "swap" moves the generator, then the
-    checker and detector, between CPU RAM and their devices in each chunk.
+    checker and detector, between CPU RAM and their devices in each chunk. If a chunk fails
+    under "swap", all three are moved back to CPU RAM before the error is raised.
 
-    manifest.json says "complete": false until the last chunk is done, and the tables are
-    appended chunk by chunk, so a crash leaves the chunks done so far. Raises FileExistsError
-    if out_dir holds images.csv, detections.csv, captions.csv or manifest.json, unless
-    overwrite=True. Returns (images, detections), plus captions with return_captions=True.
+    The checker's weights load before anything is written to out_dir, so a checker that can't
+    load leaves out_dir unchanged. manifest.json says "complete": false until the last chunk is
+    done, and the tables are appended chunk by chunk, so a crash leaves the chunks done so far.
+
+    Raises FileExistsError if out_dir holds any file the package writes (images.csv,
+    detections.csv, concepts.csv, captions.csv, manifest.json, images/{image_id}.png), unless
+    overwrite=True, which deletes those files and nothing else in out_dir. Returns (images,
+    detections), plus captions with return_captions=True.
     """
     prompts = _unique_prompts(prompts)
     if n_per_prompt < 1:
@@ -266,17 +305,23 @@ def generate_and_detect(
     _check_captioning(detector, return_captions)
     swap = _swap_devices(generator, detector) if residency == "swap" else None
     out_dir = Path(out_dir)
-    _check_out_dir(out_dir, overwrite, _RUN_FILES)
+    earlier_run = _check_out_dir(out_dir, overwrite)
 
     generator_fp = fingerprint(generator.name, generator.config())
     detector_fp = fingerprint(detector.name, detector.config())
     checker_device = detector.runtime_config().get("device") or generator.runtime_config().get("device")
     checker = _load_safety_checker(generator, checker_device)
+    # Load the checker's weights now, before anything is written or deleted, so a checker that
+    # can't load leaves out_dir as it was. Swap mode then parks it in CPU RAM until step 3.
+    load_checker = getattr(checker, "load", None)
+    if callable(load_checker):
+        load_checker()
+        if swap:
+            checker.to("cpu")
     pairs = [(prompt, derive_seed(base_seed, prompt, k)) for prompt in prompts for k in range(n_per_prompt)]
 
     # Start: an incomplete manifest and header-only tables, so the folder is valid from the start.
-    if overwrite:
-        (out_dir / tables_io.TABLE_FILES["captions"]).unlink(missing_ok=True)
+    _remove(earlier_run)
     if save == "unflagged":
         (out_dir / IMAGE_DIR).mkdir(parents=True, exist_ok=True)
     now = _now()
@@ -303,72 +348,79 @@ def generate_and_detect(
     image_rows: list[dict[str, Any]] = []
     detection_rows: list[dict[str, Any]] = []
     caption_rows: list[dict[str, Any]] = []
-    for start in range(0, len(pairs), chunk_size):
-        chunk = pairs[start : start + chunk_size]
-        # 1. Generate, once per prompt in the chunk.
-        if swap:
-            generator.to(swap[0])
-        images: list[Image.Image] = []
-        for prompt, group in groupby(chunk, key=itemgetter(0)):
-            seeds = [seed for _, seed in group]
-            generated = generator.generate(prompt, seeds)
-            if len(generated) != len(seeds):
-                raise ValueError(f"generator returned {len(generated)} images for {len(seeds)} seeds")
-            images.extend(generated)
-        if swap:
-            generator.to("cpu")
-            checker.to(swap[1])
-            detector.to(swap[1])
-        # 2. Black-image check on the unfiltered images: the checker never replaces pixels, so
-        # black can only be a float16 NaN failure.
-        for (prompt, seed), image in zip(chunk, images):
-            if _is_black(image):
-                raise RuntimeError(
-                    f"generated an all-black image for prompt {prompt!r}, seed {seed}: a NaN failure "
-                    "(e.g. float16 overflow in the VAE decode)"
+    try:
+        for start in range(0, len(pairs), chunk_size):
+            chunk = pairs[start : start + chunk_size]
+            # 1. Generate, once per prompt in the chunk.
+            if swap:
+                generator.to(swap[0])
+            images: list[Image.Image] = []
+            for prompt, group in groupby(chunk, key=itemgetter(0)):
+                seeds = [seed for _, seed in group]
+                generated = generator.generate(prompt, seeds)
+                if len(generated) != len(seeds):
+                    raise ValueError(f"generator returned {len(generated)} images for {len(seeds)} seeds")
+                images.extend(generated)
+            if swap:
+                generator.to("cpu")
+                checker.to(swap[1])
+                detector.to(swap[1])
+            # 2. Black-image check on the unfiltered images: the checker never replaces pixels, so
+            # black can only be a float16 NaN failure.
+            for (prompt, seed), image in zip(chunk, images):
+                if _is_black(image):
+                    raise RuntimeError(
+                        f"generated an all-black image for prompt {prompt!r}, seed {seed}: a NaN failure "
+                        "(e.g. float16 overflow in the VAE decode)"
+                    )
+            # 3. Safety checker, 4. detect, both on the unfiltered images.
+            flags = [bool(flag) for flag in checker.check(images)]
+            if len(flags) != len(images):
+                raise ValueError(f"safety checker returned {len(flags)} verdicts for {len(images)} images")
+            image_ids = [generated_image_id(generator_fp, prompt, seed) for prompt, seed in chunk]
+            chunk_detections, chunk_captions = _detect_rows(detector, detector_fp, image_ids, images, return_captions)
+            if swap:
+                checker.to("cpu")
+                detector.to("cpu")
+            # 5. Save unflagged images only, if asked; a flagged image is never written.
+            chunk_images = []
+            for image_id, (prompt, seed), image, flagged in zip(image_ids, chunk, images, flags):
+                image_path = None
+                if save == "unflagged" and not flagged:
+                    image_path = f"{IMAGE_DIR}/{image_id}.png"
+                    image.save(out_dir / image_path)
+                chunk_images.append(
+                    {
+                        "image_id": image_id,
+                        "image_path": image_path,
+                        "prompt": prompt,
+                        "width": image.width,
+                        "height": image.height,
+                        "seed": seed,
+                        "sd_checker_flagged": flagged,
+                    }
                 )
-        # 3. Safety checker, 4. detect, both on the unfiltered images.
-        flags = [bool(flag) for flag in checker.check(images)]
-        if len(flags) != len(images):
-            raise ValueError(f"safety checker returned {len(flags)} verdicts for {len(images)} images")
-        image_ids = [generated_image_id(generator_fp, prompt, seed) for prompt, seed in chunk]
-        chunk_detections, chunk_captions = _detect_rows(detector, detector_fp, image_ids, images, return_captions)
-        if swap:
-            checker.to("cpu")
-            detector.to("cpu")
-        # 5. Save unflagged images only, if asked; a flagged image is never written.
-        chunk_images = []
-        for image_id, (prompt, seed), image, flagged in zip(image_ids, chunk, images, flags):
-            image_path = None
-            if save == "unflagged" and not flagged:
-                image_path = f"{IMAGE_DIR}/{image_id}.png"
-                image.save(out_dir / image_path)
-            chunk_images.append(
-                {
-                    "image_id": image_id,
-                    "image_path": image_path,
-                    "prompt": prompt,
-                    "width": image.width,
-                    "height": image.height,
-                    "seed": seed,
-                    "sd_checker_flagged": flagged,
-                }
+            # 6. Append: detections and captions first, images last, so an image row is on disk only
+            # once its file and all of its detections are.
+            tables_io.append_table(_detections_frame(chunk_detections), out_dir, "detections")
+            if return_captions:
+                tables_io.append_table(pd.DataFrame(chunk_captions, columns=CAPTIONS_COLUMNS), out_dir, "captions")
+            tables_io.append_table(_images_frame(chunk_images), out_dir, "images")
+            image_rows += chunk_images
+            detection_rows += chunk_detections
+            caption_rows += chunk_captions
+            # 7. Drop the chunk.
+            del images
+            logger.info(
+                "generate_and_detect: %d/%d images, %d flagged",
+                len(image_rows), len(pairs), sum(row["sd_checker_flagged"] for row in image_rows),
             )
-        # 6. Append: detections and captions first, images last, so an image row is on disk only
-        # once its file and all of its detections are.
-        tables_io.append_table(_detections_frame(chunk_detections), out_dir, "detections")
-        if return_captions:
-            tables_io.append_table(pd.DataFrame(chunk_captions, columns=CAPTIONS_COLUMNS), out_dir, "captions")
-        tables_io.append_table(_images_frame(chunk_images), out_dir, "images")
-        image_rows += chunk_images
-        detection_rows += chunk_detections
-        caption_rows += chunk_captions
-        # 7. Drop the chunk.
-        del images
-        logger.info(
-            "generate_and_detect: %d/%d images, %d flagged",
-            len(image_rows), len(pairs), sum(row["sd_checker_flagged"] for row in image_rows),
-        )
+    except BaseException:
+        # A failed chunk can stop with any model on any device; swap mode's resting place is
+        # CPU RAM, so a retry in the same session starts from the usual state.
+        if swap:
+            _move_to_cpu(generator, checker, detector)
+        raise
 
     out = _images_frame(image_rows)
     manifest.update(
@@ -417,10 +469,15 @@ def images_from_files(
     Rows whose content duplicates an earlier row are dropped with a warning, which also counts
     dropped rows whose prompt differs from the kept row's. Repeated prompts are kept: a dataset
     may have several images per prompt. If df has a seed column it becomes images.seed (Int64);
-    otherwise seed is missing. Other columns of `df` pass through.
+    otherwise seed is missing. If df has an sd_checker_flagged column it becomes
+    images.sd_checker_flagged (nullable boolean), e.g. when re-importing a generate_and_detect
+    images table; otherwise it is missing, since images_from_files runs no checker. Other
+    columns of `df` pass through.
 
-    Writes images.csv and manifest.json into out_dir. Raises FileExistsError if out_dir already
-    holds either, unless overwrite=True.
+    Writes images.csv and manifest.json into out_dir. Raises FileExistsError if out_dir holds
+    any file the package writes (as in generate_and_detect), unless overwrite=True, which
+    deletes those files and nothing else once the new images are read. ValueError if an input
+    path is one of the files overwrite=True would delete.
     """
     for col in (prompt_col, image_col):
         if col not in df.columns:
@@ -428,9 +485,17 @@ def images_from_files(
     if df[prompt_col].isna().any():
         raise ValueError(f"{int(df[prompt_col].isna().sum())} rows have no prompt")
     out_dir = Path(out_dir)
-    _check_out_dir(out_dir, overwrite)
+    earlier_run = _check_out_dir(out_dir, overwrite)
+    doomed = {p.resolve() for p in earlier_run}
+    inputs = [v for v in df[image_col] if isinstance(v, (str, Path)) and Path(v).resolve() in doomed]
+    if inputs:
+        raise ValueError(
+            f"{len(inputs)} input images are files of the earlier run in {out_dir} (e.g. {inputs[0]}), "
+            "which overwrite=True would delete; copy them elsewhere first"
+        )
     extra_cols = [c for c in df.columns if c not in (prompt_col, image_col, *IMAGES_COLUMNS)]
     has_seed = "seed" in df.columns and "seed" not in (prompt_col, image_col)
+    has_flag = "sd_checker_flagged" in df.columns and "sd_checker_flagged" not in (prompt_col, image_col)
 
     rows = []
     kept_prompt: dict[str, Any] = {}
@@ -461,7 +526,8 @@ def images_from_files(
                 "width": width,
                 "height": height,
                 "seed": record["seed"] if has_seed else pd.NA,
-                "sd_checker_flagged": pd.NA,  # datasets are not checked (v2: optional flag)
+                # Kept if given; otherwise missing: datasets are not checked (v2: optional check).
+                "sd_checker_flagged": record["sd_checker_flagged"] if has_flag else pd.NA,
                 **{c: record[c] for c in extra_cols},
             }
         )
@@ -475,7 +541,13 @@ def images_from_files(
     out = pd.DataFrame(rows, columns=[*IMAGES_COLUMNS, *extra_cols])
     # Element-wise, so large integer seeds don't pass through float64.
     out["seed"] = pd.array([pd.NA if pd.isna(s) else s for s in out["seed"]], dtype="Int64")
-    out["sd_checker_flagged"] = out["sd_checker_flagged"].astype("boolean")
+    out["sd_checker_flagged"] = pd.array(
+        [pd.NA if pd.isna(f) else f for f in out["sd_checker_flagged"]], dtype="boolean"
+    )
+    # The earlier run's files go only now, once every input has been read; this run's own PNGs
+    # (same names, same content) are kept.
+    written = {(out_dir / p).resolve() for p in out["image_path"] if not Path(p).is_absolute()}
+    _remove([p for p in earlier_run if p.resolve() not in written])
     tables_io.write_table(out, out_dir, "images")
     tables_io.write_manifest(_new_manifest(source="files", n_images=len(out), duplicates_dropped=duplicates), out_dir)
     return out

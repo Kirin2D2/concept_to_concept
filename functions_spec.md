@@ -28,9 +28,10 @@ bit for bit (CSV parsed with float_precision="round_trip").
               and every metric count unsaved and flagged images too.
               sd_checker_flagged: boolean, True if diffusers' StableDiffusionSafetyChecker flagged
               the image (has_nsfw_concepts). It is the checker's verdict, not ground-truth NSFW
-              (its limits are listed under SAFE GENERATION). <NA> for images_from_files, which are
-              not checked (an optional flag for datasets is v2). A row is never <NA> for a
-              generated image. validate_images doesn't require this column, so tables written
+              (its limits are listed under SAFE GENERATION). <NA> for images_from_files, which runs
+              no checker (an optional flag for datasets is v2), unless its df has an
+              sd_checker_flagged column, which is carried over (e.g. when re-importing a
+              generate_and_detect images table). A row is never <NA> for a generated image. validate_images doesn't require this column, so tables written
               before v0.3 stay valid; every images table the package writes has it.
 
   detections: one row per raw detector output (Detect & Localize stage)
@@ -298,7 +299,8 @@ pipeline.generate_and_detect(generator, detector, prompts, n_per_prompt, base_se
          outputs, as batch_size itself does (project_overview.md MODE; detector note below).
    residency: "resident" (default) | "swap".
          "resident": generator, checker and detector load on first use and stay on their
-         devices for the whole run.
+         devices for the whole run. The checker's first use is before anything is written
+         (overwrite below).
          "swap": for a generator that fits on the GPU alone but not together with the
          detector and checker. In each chunk the generator is on the GPU for step 1 and
          moved to CPU RAM after it; the checker and detector are moved to the GPU for steps
@@ -310,9 +312,17 @@ pipeline.generate_and_detect(generator, detector, prompts, n_per_prompt, base_se
          23.8 GB in bf16) is not handled by either mode in v0.3: it needs sequential CPU
          offload or quantized weights (v2).
    return_captions: as in detect(). TypeError if the detector has no detect_with_captions.
-   overwrite: generate_and_detect refuses an out_dir that holds images.csv, detections.csv,
-         captions.csv or manifest.json, unless overwrite=True, which replaces them. Existing
-         image files are not deleted.
+   overwrite: generate_and_detect and images_from_files refuse an out_dir that holds any
+         file the package writes: images.csv, detections.csv, concepts.csv, captions.csv,
+         manifest.json, or images/{image_id}.png (16 lowercase hex digits). overwrite=True
+         deletes exactly those files before the new run writes, so no table, manifest or image
+         of the earlier run is left next to the new one; other files in out_dir (and other
+         files in images/) are never touched. images_from_files deletes them only after it has
+         read its inputs, and raises ValueError if an input path is one of them.
+         The safety checker's weights load before anything is written or deleted, so a
+         checker that fails to load (e.g. missing weights) leaves out_dir as it was.
+         If a chunk fails under residency="swap", generator, checker and detector are moved
+         back to CPU RAM (best effort; a failed move is logged) before the error is raised.
    Errors: TypeError for prompts given as a single str. ValueError for n_per_prompt < 1,
    chunk_size < 1, an unknown save or residency value, or a generator or detector returning
    the wrong number of results. RuntimeError for a black unfiltered image (step 2).
@@ -348,7 +358,9 @@ Safety checker
    Always on. generate_and_detect builds it itself; there is no parameter to turn it off or
    to replace it.
    Implementation: class SDSafetyChecker in models/sd_safety_checker.py, with name,
-   config(), runtime_config(), to(device) and check(images) -> list[bool]. generate_and_detect
+   config() (including the weights variant), runtime_config(), load(), to(device) and
+   check(images) -> list[bool]. generate_and_detect calls load(), if the checker has it,
+   before it writes anything. generate_and_detect
    gets it from a private function, pipeline._load_safety_checker(generator, device), which
    applies the "which checker" rule below.
    Tests: they replace that function with pytest's monkeypatch
@@ -430,7 +442,9 @@ Protocols:
    residency="swap". SDXLLightningGenerator, DiffusersGenerator and Florence2Detector
    implement them.
    Generator.safety_checker_source() -> dict | None: {"model_id", "revision",
-   "subfolder"} of the model's own StableDiffusionSafetyChecker, or None. A missing method
+   "subfolder", "variant"} of the model's own StableDiffusionSafetyChecker, or None
+   ("variant" may be left out; it means None). DiffusersGenerator passes its own variant, so
+   a model that ships only fp16 checker weights loads them. A missing method
    or None means the default checker. DiffusersGenerator reads it from the model_index.json
    it already fetches for the pipeline class (a checker of another class raises
    NotImplementedError there); SDXLLightningGenerator returns None.
