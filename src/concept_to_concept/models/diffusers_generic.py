@@ -37,6 +37,12 @@ class DiffusersGenerator:
     config() needs the pipeline class before the weights load. It reads model_index.json from
     the Hub (or the HF cache) on the first call and caches the class. The pipeline loads on the
     first call to generate().
+
+    Generate with pipeline.generate_and_detect. generate() is internal: it is the Generator
+    method that generate_and_detect calls, and it returns unfiltered images. A model that
+    ships a safety checker is loaded without it (safety_checker=None), so the pipeline can't
+    black out images before detection; safety_checker_source() tells generate_and_detect
+    which checker to run instead.
     """
 
     name = "diffusers"
@@ -82,6 +88,7 @@ class DiffusersGenerator:
         self.batch_size = batch_size
         self.cpu_offload = cpu_offload
         self._pipeline_cls = None
+        self._safety_checker_entry = None
         self._pipe = None
 
     def config(self) -> dict[str, Any]:
@@ -104,7 +111,7 @@ class DiffusersGenerator:
 
     def _pipeline_class(self) -> type:
         if self._pipeline_cls is None:
-            cls = _resolve_pipeline_class(self.model_id, self.revision)
+            cls, self._safety_checker_entry = _resolve_pipeline_class(self.model_id, self.revision)
             if self.negative_prompt is not None:
                 params = inspect.signature(cls.__call__).parameters
                 if "negative_prompt" not in params:
@@ -117,17 +124,49 @@ class DiffusersGenerator:
             self._pipeline_cls = cls
         return self._pipeline_cls
 
+    def safety_checker_source(self) -> dict[str, Any] | None:
+        """The model's own StableDiffusionSafetyChecker ({model_id, revision, subfolder}), or None.
+
+        Read from model_index.json. NotImplementedError for a checker of another class.
+        """
+        self._pipeline_class()
+        entry = self._safety_checker_entry
+        if not entry or entry[-1] is None:
+            return None
+        if entry[-1] != "StableDiffusionSafetyChecker":
+            raise NotImplementedError(
+                f"{self.model_id} ships a {entry[-1]} safety checker; v0.3 supports only StableDiffusionSafetyChecker"
+            )
+        return {"model_id": self.model_id, "revision": self.revision, "subfolder": "safety_checker"}
+
+    def to(self, device: str) -> None:
+        """Move the loaded pipeline's weights (pipeline.generate_and_detect, residency="swap").
+
+        Does nothing before the pipeline is loaded; it then loads onto `device` as configured.
+        """
+        if self._pipe is not None:
+            self._pipe.to(device)
+
     def _load(self) -> None:
         if self._pipe is not None:
             return
         import torch
 
         show_float32_warning_once()  # before the first cast below
-        pipe = self._pipeline_class().from_pretrained(
+        cls = self._pipeline_class()
+        # A pipeline's own checker would black out flagged images before detection sees them;
+        # generate_and_detect runs the checker itself (safety_checker_source).
+        no_checker = (
+            {"safety_checker": None, "requires_safety_checker": False}
+            if "safety_checker" in inspect.signature(cls.__init__).parameters
+            else {}
+        )
+        pipe = cls.from_pretrained(
             self.model_id,
             revision=self.revision,
             variant=self.variant,
             torch_dtype=getattr(torch, self.dtype),
+            **no_checker,
         )
         pipe.set_progress_bar_config(disable=True)
         if self.cpu_offload:
@@ -137,6 +176,7 @@ class DiffusersGenerator:
         self._pipe = pipe
 
     def generate(self, prompt: str, seeds: Sequence[int]) -> list[Image.Image]:
+        """Internal: called by pipeline.generate_and_detect. Returns unfiltered images."""
         import torch
 
         self._load()
@@ -161,8 +201,10 @@ class DiffusersGenerator:
         return images
 
 
-def _resolve_pipeline_class(model_id: str, revision: str | None) -> type:
-    """The pipeline class AutoPipelineForText2Image would load for model_id at revision."""
+def _resolve_pipeline_class(model_id: str, revision: str | None) -> tuple[type, list | None]:
+    """The pipeline class AutoPipelineForText2Image would load for model_id at revision, and
+    model_index.json's safety_checker entry (e.g. ["stable_diffusion", "StableDiffusionSafetyChecker"],
+    [null, null], or None when absent)."""
     import diffusers
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import LocalEntryNotFoundError
@@ -182,5 +224,6 @@ def _resolve_pipeline_class(model_id: str, revision: str | None) -> type:
             "can't be reached (offline?) and model_index.json is not in the HF cache"
         ) from e
     with open(path, encoding="utf-8") as f:
-        class_name = json.load(f)["_class_name"]
-    return _get_task_class(AUTO_TEXT2IMAGE_PIPELINES_MAPPING, class_name)
+        model_index = json.load(f)
+    cls = _get_task_class(AUTO_TEXT2IMAGE_PIPELINES_MAPPING, model_index["_class_name"])
+    return cls, model_index.get("safety_checker")

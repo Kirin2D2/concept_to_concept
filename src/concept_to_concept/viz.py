@@ -50,8 +50,9 @@ def plot_concept(
     A row without a box (all-missing box columns) shows the whole image.
 
     show_prompt captions each tile with its prompt. Relative image paths are resolved against
-    image_root (e.g. the output folder of pipeline.generate). Returns a matplotlib Figure that
-    is not registered with pyplot, so notebooks display it once; save it with fig.savefig().
+    image_root (e.g. the output folder of pipeline.generate_and_detect). Returns a matplotlib
+    Figure that is not registered with pyplot, so notebooks display it once; save it with
+    fig.savefig(). ValueError for a row with no image_path (an image that wasn't saved).
     """
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
@@ -59,6 +60,11 @@ def plot_concept(
         raise ValueError("examples is empty; nothing to plot")
     if ncols < 1:
         raise ValueError(f"ncols must be at least 1, got {ncols}")
+    if examples["image_path"].isna().any():
+        raise ValueError(
+            f"{int(examples['image_path'].isna().sum())} rows have no image_path: those images were not "
+            "saved (save=\"none\", or flagged by the safety checker)"
+        )
 
     if mode == "crop":
         tiles = [(row, examples.iloc[[i]]) for i, (_, row) in enumerate(examples.iterrows())]

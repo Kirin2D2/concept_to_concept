@@ -334,3 +334,20 @@ class TestConceptStability:
         cv = as_dict(out, "concept", "cv")
         assert cv["a"] != cv["b"]  # cv itself is not rounded
         assert cv["a"] == pytest.approx(5 ** 0.5) and cv["b"] == pytest.approx(5 ** 0.5)
+
+
+class TestConceptExamplesUnsaved:
+    """v0.3: images with no image_path (not saved, or flagged) are never sampled."""
+
+    def test_samples_only_saved_images(self, concepts, images):
+        images = images.assign(image_path=images["image_path"].where(images["image_id"] != "i1"))
+        out = metrics.concept_examples(concepts, images, "man", n=10)
+        assert set(out["image_id"]) == {"i2", "i3"}  # man is in i1, i2, i3; i1 isn't saved
+        assert out["image_path"].notna().all()
+
+    def test_concept_only_in_unsaved_images(self, concepts, images):
+        images = images.assign(image_path=images["image_path"].where(~images["image_id"].isin(["i1", "i3"])))
+        with pytest.raises(ValueError, match="appears only in images that were not saved"):
+            metrics.concept_examples(concepts, images, "dog")
+        with pytest.raises(ValueError, match="does not appear"):
+            metrics.concept_examples(concepts, images, "cat")

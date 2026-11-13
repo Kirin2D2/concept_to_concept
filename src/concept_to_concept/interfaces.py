@@ -11,6 +11,12 @@ config() returns only settings that define the model and sampling (model ID, rev
 steps, task, ...). It feeds the fingerprint, and therefore the IDs. runtime_config() returns
 settings that don't change what is requested (device, batch size, paths). Both are recorded
 in manifest.json. Values must be JSON-serializable.
+
+Optional methods, outside the Protocols (pipeline.generate_and_detect looks them up):
+    Generator.to(device), Detector.to(device): move the weights, for residency="swap".
+    Generator.safety_checker_source() -> dict | None: the model's own
+        StableDiffusionSafetyChecker as {"model_id", "revision", "subfolder"}, or None for the
+        default checker. A missing method means the default.
 """
 
 from __future__ import annotations
@@ -43,7 +49,12 @@ class Generator(Protocol):
     def runtime_config(self) -> dict[str, Any]: ...
 
     def generate(self, prompt: str, seeds: Sequence[int]) -> list[Image.Image]:
-        """One image per seed, in the same order."""
+        """One image per seed, in the same order, unfiltered.
+
+        Internal, not public API: this is the method a generator implements, and only
+        pipeline.generate_and_detect calls it. Users generate with generate_and_detect, which
+        runs the safety checker and never writes a flagged image.
+        """
         ...
 
 

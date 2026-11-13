@@ -32,6 +32,9 @@ class SDXLLightningGenerator:
     runtime settings and are not fingerprinted.
 
     The pipeline loads on the first call to generate().
+
+    Generate with pipeline.generate_and_detect. generate() is internal: it is the Generator
+    method that generate_and_detect calls, and it returns unfiltered images.
     """
 
     name = "sdxl-lightning"
@@ -94,6 +97,18 @@ class SDXLLightningGenerator:
     def runtime_config(self) -> dict[str, Any]:
         return {"device": self.device, "batch_size": self.batch_size, "cpu_offload": self.cpu_offload}
 
+    def safety_checker_source(self) -> None:
+        """SDXL ships no safety checker, so generate_and_detect uses the default one."""
+        return None
+
+    def to(self, device: str) -> None:
+        """Move the loaded pipeline's weights (pipeline.generate_and_detect, residency="swap").
+
+        Does nothing before the pipeline is loaded; it then loads onto `device` as configured.
+        """
+        if self._pipe is not None:
+            self._pipe.to(device)
+
     def _load(self) -> None:
         if self._pipe is not None:
             return
@@ -126,6 +141,7 @@ class SDXLLightningGenerator:
         self._pipe = pipe
 
     def generate(self, prompt: str, seeds: Sequence[int]) -> list[Image.Image]:
+        """Internal: called by pipeline.generate_and_detect. Returns unfiltered images."""
         import torch
 
         self._load()

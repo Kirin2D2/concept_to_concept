@@ -124,6 +124,15 @@ class Florence2Detector:
     def runtime_config(self) -> dict[str, Any]:
         return {"device": self.device, "batch_size": self.batch_size}
 
+    def to(self, device: str) -> None:
+        """Move the loaded model's weights (pipeline.generate_and_detect, residency="swap").
+
+        Does nothing before the model is loaded. Inputs still go to self.device, so the model
+        must be back there before detect() is called.
+        """
+        if self._model is not None:
+            self._model.to(device)
+
     def _load(self) -> None:
         if self._model is not None:
             return

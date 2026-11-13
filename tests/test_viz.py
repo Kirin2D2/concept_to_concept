@@ -239,3 +239,10 @@ def test_top_concepts_repeated_label(concepts, images):
     df = pd.DataFrame({"concept": ["a", "b", "a"], "frequency": [0.3, 0.2, 0.1]})
     with pytest.raises(ValueError, match="'a' is repeated"):
         viz.plot_top_concepts(df, top_k=2)
+
+
+def test_plot_concept_refuses_unsaved_images(run):
+    root, images, concepts = run
+    examples = metrics.concept_examples(concepts, images, "patch").assign(image_path=None)
+    with pytest.raises(ValueError, match="have no image_path"):
+        viz.plot_concept(examples, image_root=root)
