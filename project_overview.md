@@ -156,6 +156,7 @@ v1.0: pip release with WordNetExtractor as the default extractor, after review w
 v2 / LATER
 - spaCy ConceptExtractor (design to be agreed first). Then re-run CS1 with it and compare against its v0.x WordNet baseline. The AIGI study re-extracts on its own side.
 - Optional NSFW flag for ingested datasets (images_from_files): flag only, files untouched.
+- Pluggable safety checker: a checker interface with the SD checker as the default and still no way to turn checking off. Main candidate: ShieldGemma 2 (google/shieldgemma-2-4b-it; 4.3B params; sexually explicit, violence/gore and dangerous content, for synthetic and natural images; gated Gemma license). It needs residency="swap" beside SDXL on 16 GB. Its per-category flags would also be audit results. Choose with the paper's author, since it changes what the package's safety filter is. Small ViT NSFW classifiers (Freepik, Falconsai) and NudeNet were considered: sexual content only, and UnsafeBench (arXiv 2405.03486) finds such classifiers trained on real images degrade on AI-generated ones. LlavaGuard is too slow (several seconds per image).
 - Resuming after a crash (skip completed work). generate_and_detect already appends its tables per chunk and marks manifest.json complete: false until the end (v0.3); detect and extract still write once. The hash IDs and manifest.json are already in v1 so saved outputs stay valid.
 - transformers 5.x.
 - Detectors without boxes (BLIP-VQA etc.): nullable boxes, whole-image fallback in viz. GroundingDINO-style detectors that need a text vocabulary.
