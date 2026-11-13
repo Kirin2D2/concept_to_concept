@@ -54,6 +54,7 @@ class SDSafetyChecker:
         self.batch_size = batch_size
         self._model = None
         self._processor = None
+        self._weights_device: str | None = None  # where the weights are now; to() changes it
 
     def config(self) -> dict[str, Any]:
         return {
@@ -89,11 +90,16 @@ class SDSafetyChecker:
             .to(self.device)
             .eval()
         )
+        self._weights_device = self.device
 
     def to(self, device: str) -> None:
-        """Move the weights (residency="swap"). Does nothing before they are loaded."""
+        """Move the weights (residency="swap") and send check()'s inputs there from now on.
+
+        Does nothing before the weights are loaded; they then load onto self.device.
+        """
         if self._model is not None:
             self._model.to(device)
+            self._weights_device = device
 
     def check(self, images: Sequence[Image.Image]) -> list[bool]:
         import numpy as np
@@ -104,7 +110,7 @@ class SDSafetyChecker:
         for start in range(0, len(images), self.batch_size):
             batch = [image.convert("RGB") for image in images[start : start + self.batch_size]]
             clip_input = self._processor(batch, return_tensors="pt").pixel_values
-            clip_input = clip_input.to(self.device, getattr(torch, self.dtype))
+            clip_input = clip_input.to(self._weights_device, getattr(torch, self.dtype))
             # forward() blacks out images[idx] for each flagged idx; we use only the verdicts, so it
             # gets a 1x1 placeholder per image instead of full-size copies.
             placeholder = np.zeros((len(batch), 1, 1, 3), dtype=np.float32)

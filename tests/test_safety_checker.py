@@ -37,6 +37,7 @@ def tiny_checker(batch_size=8):
     )
     checker = SDSafetyChecker(device="cpu", batch_size=batch_size)
     checker._model = StableDiffusionSafetyChecker(config).eval()
+    checker._weights_device = "cpu"  # as _load() records it
     checker._processor = CLIPImageProcessor(size={"shortest_edge": 224}, crop_size={"height": 224, "width": 224})
     # No concept or special-care hit unless a test arranges one (cosine distances are <= 1).
     with torch.no_grad():
@@ -107,7 +108,34 @@ def test_mixed_verdicts_land_on_the_right_images(batch_size):
 def test_to_before_load_is_a_no_op():
     checker = SDSafetyChecker(device="cpu")
     checker.to("cpu")
-    assert checker._model is None
+    assert checker._model is None and checker._weights_device is None
+
+
+def test_inputs_follow_the_weights_after_to():
+    # Swap mode moves the weights away from self.device and back; check() must send its inputs
+    # to wherever the weights are now. "meta" stands in for a second device on a CPU-only machine.
+    class RecordingModel:
+        def __init__(self):
+            self.moves, self.input_devices = [], []
+
+        def to(self, device):
+            self.moves.append(device)
+            return self
+
+        def __call__(self, clip_input, images):
+            self.input_devices.append(clip_input.device.type)
+            return images, [False] * len(images)
+
+    checker = tiny_checker()
+    model = checker._model = RecordingModel()
+    checker.check(images()[:2])
+    checker.to("meta")
+    checker.check(images()[:2])
+    checker.to("cpu")
+    checker.check(images()[:2])
+    assert model.moves == ["meta", "cpu"]
+    assert model.input_devices == ["cpu", "meta", "cpu"]
+    assert checker.device == "cpu"  # the configured device is unchanged
 
 
 @pytest.mark.gpu
