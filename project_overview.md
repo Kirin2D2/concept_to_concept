@@ -54,7 +54,7 @@ Code and time per stage (v0.2 step 3a): every stage record also holds recorded_a
 When resuming arrives (v2): fingerprint mismatch → error unless force=True; runtime-only mismatch → warning.
 
 Output folder: images/{image_id}.png, images.csv, detections.csv, concepts.csv, captions.csv (optional), manifest.json. From v0.3, generated runs write images/ only under save="unflagged", and never a flagged image.
-generate and images_from_files refuse an out_dir that already holds images.csv or manifest.json (no resume in v1) unless overwrite=True, which replaces both but leaves existing image files in place. generate_and_detect (v0.3) also refuses detections.csv and captions.csv.
+generate and images_from_files refuse an out_dir that already holds images.csv or manifest.json (no resume in v1) unless overwrite=True, which replaces both but leaves existing image files in place. (After v0.3.0: generate_and_detect and images_from_files refuse any file the package writes, including concepts.csv and images/{image_id}.png, and overwrite=True deletes those files and nothing else; functions_spec.md SAFE GENERATION.) generate_and_detect (v0.3) also refuses detections.csv and captions.csv.
 
 
 STANDARDIZATION

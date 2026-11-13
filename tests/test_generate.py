@@ -6,6 +6,7 @@ import subprocess
 import warnings
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -100,6 +101,8 @@ class FakeChecker:
         self.moves = None
         self.device = None
         self.wrong_count = False
+        self.loaded = False
+        self.load_error = None
 
     def config(self):
         return {"always_on": True, "version": 1}
@@ -112,6 +115,11 @@ class FakeChecker:
         colors = {seed_color(s) for s in self.flag_seeds}
         flags = [image.getpixel((0, 0)) in colors for image in images]
         return flags[:-1] if self.wrong_count else flags
+
+    def load(self):
+        if self.load_error is not None:
+            raise self.load_error
+        self.loaded = True
 
     def to(self, device):
         if self.moves is not None:
@@ -292,21 +300,61 @@ class TestGenerateAndDetect:
         assert io.read_table(tmp_path, "images").empty and io.read_table(tmp_path, "detections").empty
         assert list(io.read_table(tmp_path, "images").columns) == tables.IMAGES_COLUMNS
 
-    def test_refuses_to_overwrite_an_earlier_run(self, tmp_path):
-        first, _ = run(tmp_path, ["a cat"], detector=FakeCaptioningDetector(), return_captions=True)[:2]
-        for name in ("images.csv", "detections.csv", "captions.csv", "manifest.json"):
-            other = tmp_path / f"only-{name}"
-            other.mkdir()
-            (other / name).write_text("x")
-            with pytest.raises(FileExistsError, match=re.escape(name)):
-                run(other, ["a dog"])
+    @pytest.mark.parametrize(
+        "name, listed",
+        [("images.csv", "images.csv"), ("detections.csv", "detections.csv"), ("concepts.csv", "concepts.csv"),
+         ("captions.csv", "captions.csv"), ("manifest.json", "manifest.json"),
+         ("images/0123456789abcdef.png", "1 image files in images/")],
+    )
+    def test_refuses_any_file_the_package_writes(self, tmp_path, name, listed):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x")
+        with pytest.raises(FileExistsError, match=re.escape(listed)):
+            run(tmp_path, ["a dog"])
+
+    def test_other_files_are_not_an_earlier_run(self, tmp_path):
+        (tmp_path / "images").mkdir()
+        for name in ("notes.txt", "images/mine.png", "images/0123456789ABCDEF.png", "tangible/concepts.csv"):
+            (tmp_path / name).parent.mkdir(exist_ok=True)
+            (tmp_path / name).write_text("x")
+        run(tmp_path, ["a dog"])
+
+    def test_overwrite_deletes_the_earlier_run_only(self, tmp_path, checker):
+        checker.flag_seeds = {seeds_of(["a cat"], 2)[0]}
+        first, _ = run(tmp_path, ["a cat"], n=2, detector=FakeCaptioningDetector(), return_captions=True,
+                       save="unflagged")[:2]
+        (tmp_path / "concepts.csv").write_text("x")
+        mine = ["notes.txt", "images/mine.png", "tangible/concepts.csv"]
+        for name in mine:
+            (tmp_path / name).parent.mkdir(exist_ok=True)
+            (tmp_path / name).write_text("mine")
         with pytest.raises(FileExistsError, match="overwrite=True"):
             run(tmp_path, ["a dog"])
         assert io.read_table(tmp_path, "images")["image_id"].tolist() == first["image_id"].tolist()
-        second, _ = run(tmp_path, ["a dog"], overwrite=True)
+
+        checker.flag_seeds = set()
+        second, _ = run(tmp_path, ["a dog"], overwrite=True)  # save="none": writes no PNG
         assert io.read_table(tmp_path, "images")["image_id"].tolist() == second["image_id"].tolist()
         assert io.read_manifest(tmp_path)["prompts"] == ["a dog"]
-        assert not (tmp_path / "captions.csv").exists()  # the earlier run's captions don't linger
+        # Nothing of the earlier run lingers next to the new one...
+        assert not (tmp_path / "captions.csv").exists() and not (tmp_path / "concepts.csv").exists()
+        assert sorted(p.name for p in (tmp_path / "images").iterdir()) == ["mine.png"]
+        # ...and nothing else was touched.
+        assert all((tmp_path / name).read_text() == "mine" for name in mine)
+
+    def test_checker_that_fails_to_load_leaves_out_dir_unchanged(self, tmp_path, checker):
+        checker.load_error = OSError("no weights found")
+        with pytest.raises(OSError, match="no weights found"):
+            run(tmp_path / "new")
+        assert not (tmp_path / "new").exists()
+
+        checker.load_error = None
+        run(tmp_path / "old", ["a cat"])
+        before = {p: p.read_bytes() for p in (tmp_path / "old").iterdir()}
+        checker.load_error = OSError("no weights found")
+        with pytest.raises(OSError, match="no weights found"):
+            run(tmp_path / "old", ["a dog"], overwrite=True)
+        assert {p: p.read_bytes() for p in (tmp_path / "old").iterdir()} == before
 
     def test_manifest(self, tmp_path, checker):
         checker.flag_seeds = {seeds_of(["a cat"], 2)[0]}
@@ -345,8 +393,42 @@ class TestGenerateAndDetect:
         run(tmp_path, ["a cat"], n=3, generator=generator, detector=detector, residency="swap", chunk_size=2)
         per_chunk = [("generator", "cuda"), ("generator", "cpu"), ("checker", "cuda:1"), ("detector", "cuda:1"),
                      ("checker", "cpu"), ("detector", "cpu")]
-        assert moves == per_chunk * 2
-        assert checker.device == "cuda:1"
+        # The checker loads before the first chunk and waits in CPU RAM until it is needed.
+        assert moves == [("checker", "cpu")] + per_chunk * 2
+        assert checker.device == "cuda:1" and checker.loaded
+
+    @pytest.mark.parametrize(
+        "fail, error",
+        [("generator", ValueError), ("black", RuntimeError), ("detector", RuntimeError)],
+    )
+    def test_swap_failure_moves_every_model_back_to_cpu(self, tmp_path, checker, fail, error):
+        class ShortGenerator(FakeGenerator):
+            def generate(self, prompt, seeds):
+                return super().generate(prompt, seeds)[:-1]
+
+        moves = []
+        black = {seeds_of(["a cat"], 3)[2]} if fail == "black" else ()
+        generator = (ShortGenerator if fail == "generator" else FakeGenerator)(device="cuda", black_seeds=black)
+        detector = FakeDetector(device="cuda", fail_on_call=2 if fail == "detector" else None)
+        generator.moves = checker.moves = detector.moves = moves
+        with pytest.raises(error):
+            run(tmp_path, ["a cat"], n=3, generator=generator, detector=detector, residency="swap", chunk_size=2)
+        assert moves[-3:] == [("generator", "cpu"), ("checker", "cpu"), ("detector", "cpu")]
+
+    def test_swap_failure_keeps_the_original_error_if_a_move_fails(self, tmp_path, caplog):
+        # The detector crashes, then can't be moved back to CPU either; the crash is what's raised.
+        class StuckDetector(FakeDetector):
+            def to(self, device):
+                if device == "cpu":
+                    raise RuntimeError("CUDA error")
+
+        generator = FakeGenerator(device="cuda")
+        with caplog.at_level(logging.WARNING, logger="concept_to_concept"):
+            with pytest.raises(RuntimeError, match="detector crashed"):
+                run(tmp_path, generator=generator, detector=StuckDetector(device="cuda", fail_on_call=1),
+                    residency="swap")
+        assert "couldn't move fake-detector back to cpu" in caplog.text
+        assert generator.moves[-1] == ("generator", "cpu")  # the others are still moved
 
     def test_resident_moves_nothing(self, tmp_path, checker):
         moves = []
@@ -388,11 +470,11 @@ class TestLoadSafetyChecker:
     def test_the_models_own_checker(self):
         class Shipping(FakeGenerator):
             def safety_checker_source(self):
-                return {"model_id": "org/sd15", "revision": "abc", "subfolder": "safety_checker"}
+                return {"model_id": "org/sd15", "revision": "abc", "subfolder": "safety_checker", "variant": "fp16"}
 
         config = REAL_LOAD_SAFETY_CHECKER(Shipping(), "cpu").config()
-        assert (config["model_id"], config["revision"], config["safety_checker_subfolder"]) == (
-            "org/sd15", "abc", "safety_checker")
+        assert (config["model_id"], config["revision"], config["safety_checker_subfolder"], config["variant"]) == (
+            "org/sd15", "abc", "safety_checker", "fp16")
 
     def test_none_means_default(self):
         class NoChecker(FakeGenerator):
@@ -579,6 +661,45 @@ class TestImagesFromFiles:
             pipeline.images_from_files(df, tmp_path)
         pipeline.images_from_files(df.assign(prompt="q"), tmp_path, overwrite=True)
         assert io.read_table(tmp_path, "images")["prompt"].tolist() == ["q"]
+
+    def test_refuses_a_generate_and_detect_run(self, tmp_path):
+        run(tmp_path)  # images.csv, detections.csv, manifest.json
+        (tmp_path / "images.csv").unlink()
+        (tmp_path / "manifest.json").unlink()
+        df = pd.DataFrame({"prompt": ["p"], "image": [png_bytes((1, 2, 3))]})
+        with pytest.raises(FileExistsError, match="detections.csv"):
+            pipeline.images_from_files(df, tmp_path)
+
+    def test_overwrite_deletes_the_earlier_run_only(self, tmp_path):
+        old = pd.DataFrame({"prompt": ["p", "p"], "image": [png_bytes((1, 2, 3)), png_bytes((4, 5, 6))]})
+        first = pipeline.images_from_files(old, tmp_path)
+        (tmp_path / "detections.csv").write_text("x")
+        (tmp_path / "images" / "mine.png").write_text("mine")
+        (tmp_path / "notes.txt").write_text("mine")
+        new = pd.DataFrame({"prompt": ["q", "q"], "image": [png_bytes((4, 5, 6)), png_bytes((7, 8, 9))]})
+        second = pipeline.images_from_files(new, tmp_path, overwrite=True)
+        assert not (tmp_path / "detections.csv").exists()
+        kept = {Path(p).name for p in second["image_path"]} | {"mine.png"}
+        assert {p.name for p in (tmp_path / "images").iterdir()} == kept
+        assert first["image_path"].iloc[0] not in second["image_path"].tolist()  # (1, 2, 3) is gone
+        assert (tmp_path / "notes.txt").read_text() == "mine"
+
+    def test_overwrite_refuses_to_delete_its_own_inputs(self, tmp_path):
+        first = pipeline.images_from_files(pd.DataFrame({"prompt": ["p"], "image": [png_bytes((1, 2, 3))]}), tmp_path)
+        reimport = pd.DataFrame({"prompt": ["q"], "image": [str(tmp_path / first["image_path"].iloc[0])]})
+        with pytest.raises(ValueError, match="overwrite=True would delete"):
+            pipeline.images_from_files(reimport, tmp_path, overwrite=True)
+        assert io.read_table(tmp_path, "images")["prompt"].tolist() == ["p"]  # untouched
+        pipeline.images_from_files(reimport, tmp_path / "elsewhere")  # another folder is fine
+
+    def test_sd_checker_flagged_column_is_carried(self, tmp_path):
+        df = pd.DataFrame({"prompt": ["p"] * 3, "image": [png_bytes((i, i, i)) for i in (1, 2, 3)],
+                           "sd_checker_flagged": pd.array([True, False, None], dtype="boolean")})
+        out = pipeline.images_from_files(df, tmp_path)
+        assert list(out.columns) == tables.IMAGES_COLUMNS  # not duplicated as an extra column
+        assert str(out["sd_checker_flagged"].dtype) == "boolean"
+        assert out["sd_checker_flagged"].tolist() == [True, False, pd.NA]
+        assert io.read_table(tmp_path, "images")["sd_checker_flagged"].tolist() == [True, False, pd.NA]
 
     def test_ids_are_content_hashes(self, tmp_path):
         df = pd.DataFrame({"prompt": ["p"], "image": [png_bytes((1, 2, 3))]})
@@ -853,7 +974,9 @@ class TestDiffusersGenerator:
         self.class_name = "FakeCheckerPipeline"
         self.model_index = {"safety_checker": ["stable_diffusion", "StableDiffusionSafetyChecker"]}
         g = self.make(revision="abc")
-        assert g.safety_checker_source() == {"model_id": "org/model", "revision": "abc", "subfolder": "safety_checker"}
+        assert g.safety_checker_source() == {
+            "model_id": "org/model", "revision": "abc", "subfolder": "safety_checker", "variant": None}
+        assert self.make(variant="fp16").safety_checker_source()["variant"] == "fp16"
         g.generate("a cat", [1])
         # Loaded without its own checker, so the pipeline can't black out images before detection.
         kwargs = FakeDiffusersPipeline.loaded[-1][1]

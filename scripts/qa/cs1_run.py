@@ -1,16 +1,17 @@
 """QA: run the Case Study 1 pipeline (Abdel Magid et al., arXiv:2410.04634, Sec. 4.1).
 
-One stage per invocation, so only one GPU job runs at a time:
+One stage per invocation:
 
     python scripts/qa/cs1_run.py generate
-    python scripts/qa/cs1_run.py detect
     python scripts/qa/cs1_run.py extract
     python scripts/qa/cs1_run.py extract --out ../c2c-qa-runs/cs1-wordnet-reextract
 
+generate runs pipeline.generate_and_detect (v0.3: the only way to generate), so it generates,
+runs the safety checker and detects in one GPU job; there is no separate detect stage any more.
 Uses only the package's public API with default arguments, except SDXLLightningGenerator
-(batch_size=1, the default), detect(..., return_captions=True), which returns the same
-detections plus the captions table for inspection, and the extractor, which runs twice
-(see run_extract). Outputs go to ../c2c-qa-runs/cs1-wordnet
+(batch_size=1, the default), generate_and_detect(..., save="unflagged", return_captions=True),
+which keeps the unflagged PNGs for the figures and the captions table for inspection, and the
+extractor, which runs twice (see run_extract). Outputs go to ../c2c-qa-runs/cs1-wordnet
 (outside the repo). Wall-clock time per stage is appended to timings.json there.
 
 extract --out DIR reads the run's detections but writes the concepts, the extractor
@@ -47,27 +48,23 @@ def _log_time(stage: str, seconds: float, out_dir: Path = OUT_DIR, **extra) -> N
 
 
 def run_generate() -> None:
+    """generate_and_detect writes images.csv, detections.csv, captions.csv and manifest.json
+    (with the generator, safety_checker and detector stages) itself."""
+    from concept_to_concept.models.florence2 import Florence2Detector
     from concept_to_concept.models.sdxl_lightning import SDXLLightningGenerator
 
     generator = SDXLLightningGenerator(batch_size=1)
-    start = time.perf_counter()
-    images = pipeline.generate(generator, PROMPTS, N_PER_PROMPT, BASE_SEED, OUT_DIR)
-    _log_time("generate", time.perf_counter() - start, n_images=len(images))
-    print(f"generated {len(images)} images into {OUT_DIR}")
-
-
-def run_detect() -> None:
-    from concept_to_concept.models.florence2 import Florence2Detector
-
-    images = tables_io.read_table(OUT_DIR, "images")
     detector = Florence2Detector()
     start = time.perf_counter()
-    detections, captions = pipeline.detect(detector, images, image_root=OUT_DIR, return_captions=True)
-    _log_time("detect", time.perf_counter() - start, n_images=len(images), n_detections=len(detections))
-    tables_io.write_table(detections, OUT_DIR, "detections")
-    tables_io.write_table(captions, OUT_DIR, "captions")
-    pipeline.record_stage(OUT_DIR, "detector", detector)
-    print(f"{len(detections)} detections for {len(images)} images")
+    images, detections, _ = pipeline.generate_and_detect(
+        generator, detector, PROMPTS, N_PER_PROMPT, BASE_SEED, OUT_DIR, save="unflagged", return_captions=True
+    )
+    n_flagged = int(images["sd_checker_flagged"].sum())
+    _log_time(
+        "generate_and_detect", time.perf_counter() - start,
+        n_images=len(images), n_flagged=n_flagged, n_detections=len(detections),
+    )
+    print(f"{len(images)} images ({n_flagged} flagged), {len(detections)} detections into {OUT_DIR}")
 
 
 def run_extract(out_dir: Path = OUT_DIR) -> None:
@@ -92,7 +89,7 @@ def run_extract(out_dir: Path = OUT_DIR) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("stage", choices=["generate", "detect", "extract"])
+    parser.add_argument("stage", choices=["generate", "extract"])
     parser.add_argument("--out", type=Path, help="extract only: write concepts, manifest and timings here")
     args = parser.parse_args()
     if args.out is not None and args.stage != "extract":
@@ -100,7 +97,7 @@ def main() -> None:
     if args.stage == "extract":
         run_extract(args.out.resolve() if args.out else OUT_DIR)
     else:
-        {"generate": run_generate, "detect": run_detect}[args.stage]()
+        run_generate()
 
 
 if __name__ == "__main__":

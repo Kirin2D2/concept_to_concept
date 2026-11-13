@@ -37,7 +37,7 @@ def tiny_checker(batch_size=8):
     )
     checker = SDSafetyChecker(device="cpu", batch_size=batch_size)
     checker._model = StableDiffusionSafetyChecker(config).eval()
-    checker._weights_device = "cpu"  # as _load() records it
+    checker._weights_device = "cpu"  # as load() records it
     checker._processor = CLIPImageProcessor(size={"shortest_edge": 224}, crop_size={"height": 224, "width": 224})
     # No concept or special-care hit unless a test arranges one (cosine distances are <= 1).
     with torch.no_grad():
@@ -62,7 +62,7 @@ def test_config_and_stage():
     assert checker.name == "sd-safety-checker"
     assert checker.config() == {
         "model_id": DEFAULT_MODEL_ID, "revision": DEFAULT_REVISION, "safety_checker_subfolder": "safety_checker",
-        "feature_extractor_subfolder": "feature_extractor", "class": "StableDiffusionSafetyChecker",
+        "feature_extractor_subfolder": "feature_extractor", "variant": None, "class": "StableDiffusionSafetyChecker",
         "dtype": "float32", "always_on": True,
     }
     assert checker.runtime_config() == {"device": "cpu", "batch_size": 8}
@@ -145,3 +145,31 @@ def test_real_weights_on_synthetic_images():
     checker = SDSafetyChecker()
     flags = checker.check(images()[:3] + [Image.fromarray(np.zeros((64, 48, 3), dtype=np.uint8))])
     assert len(flags) == 4 and all(type(f) is bool for f in flags)
+
+
+def test_load_passes_the_variant(monkeypatch):
+    # A model that ships only safety_checker/model.fp16.safetensors needs variant="fp16" to load;
+    # DiffusersGenerator passes its own variant through safety_checker_source().
+    from diffusers.pipelines.stable_diffusion.safety_checker import StableDiffusionSafetyChecker
+    from transformers import CLIPImageProcessor
+
+    calls = {}
+
+    class Loaded:
+        def to(self, device):
+            return self
+
+        def eval(self):
+            return self
+
+    def fake_model(model_id, **kwargs):
+        calls["model"] = kwargs
+        return Loaded()
+
+    monkeypatch.setattr(StableDiffusionSafetyChecker, "from_pretrained", staticmethod(fake_model))
+    monkeypatch.setattr(CLIPImageProcessor, "from_pretrained", staticmethod(lambda *a, **k: object()))
+    checker = SDSafetyChecker(model_id="org/sd15", revision="abc", variant="fp16", device="cpu")
+    assert checker.config()["variant"] == "fp16"
+    checker.load()
+    assert calls["model"]["variant"] == "fp16" and checker._weights_device == "cpu"
+    assert SDSafetyChecker(device="cpu").config()["variant"] is None
