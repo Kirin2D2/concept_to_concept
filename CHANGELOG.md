@@ -4,11 +4,20 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
 
 ## Unreleased
 
+### Docs: v0.3.1 follow-ups
+
+Branch `docs/v0.3.1-fixes` off `origin/main` (`98a26e2`, PR #16 merged, tag `v0.3.1`). Docs only.
+
+- `project_overview.md`: the overwrite paragraph contradicted itself (the v0.1 rule, which kept image files and named `generate`, next to the v0.3.1 parenthetical). It is now one statement of the current rule.
+- `project_overview.md`, DiffusersGenerator: the pipeline class is needed early because `generate_and_detect` (not the removed `generate`) computes the fingerprint before the first `generate()` call.
+- CHANGELOG v0.3.1: the review fixes' entry said they were on `release/v0.3.0` after `c62d5de`. They are on `fix/v0.3.0-review` off `d9c8fb2`.
+- `scripts/qa/cs1_report.md`: a line above Reproduce says those commands are for v0.1/v0.2 and don't run on v0.3+.
+
 ## v0.3.1 (2026-11-13)
 
 ### Fixes from the v0.3.0 code review
 
-On `release/v0.3.0` after `c62d5de` (tagged `v0.3.0`; the tag's merge commit `d9c8fb2` has the same tree). Six review findings, each checked against the code first. Not taken: stopping on an all-black image (kept: the pipeline's own checker is disabled and ours never changes pixels, so black can only be an fp16 NaN failure), and two efficiency items (per-chunk flagged count, `append_table` header re-read), deferred.
+Branch `fix/v0.3.0-review` off `origin/main` (`d9c8fb2`, PR #15 merged, tag `v0.3.0`). Six review findings, each checked against the code first. Not taken: stopping on an all-black image (kept: the pipeline's own checker is disabled and ours never changes pixels, so black can only be an fp16 NaN failure), and two efficiency items (per-chunk flagged count, `append_table` header re-read), deferred.
 
 - **`scripts/qa/cs1_run.py` still called the removed `pipeline.generate`**, so `generate` failed with `AttributeError`. It now runs `generate_and_detect(..., save="unflagged", return_captions=True)` with `Florence2Detector()`, which writes the images, detections and captions tables and the detector's manifest stage itself. **The `detect` stage is removed**: detection is part of `generate_and_detect`, and `detect()` would fail on flagged images, which have no file. Timings are logged as `generate_and_detect`. `cs1_report.md`'s Reproduce section is left as written: it records how the v0.1/v0.2 run was made.
 - **`images_from_files` dropped a `sd_checker_flagged` column of `df`** and wrote `<NA>` instead, because the name is in `IMAGES_COLUMNS` and so was neither carried nor passed through. It is now carried like `seed` (nullable boolean; non-boolean values raise). Without the column it stays `<NA>`.

@@ -572,6 +572,8 @@ Overall, localization is tight and the labels are right for every crop I looked 
 
 ## 8. Reproduce
 
+These commands are for v0.1/v0.2 and don't run on v0.3+, where `pipeline.generate` and `cs1_run.py detect` are removed.
+
 ```bash
 # from the worktree root, with an env that has the [diffusers,florence,wordnet] extras
 PYTHONPATH=src python scripts/qa/cs1_run.py generate   # ~24 min on an RTX 5080 Laptop
