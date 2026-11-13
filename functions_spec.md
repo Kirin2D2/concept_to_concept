@@ -256,13 +256,32 @@ pipeline.generate_and_detect(generator, detector, prompts, n_per_prompt, base_se
         (has_nsfw_concepts) is used, as sd_checker_flagged; the blacked-out images it
         returns are discarded.
      4. Detect on the unfiltered images, batched by the detector's own batch_size.
-     5. Append the chunk's rows to the images, detections (and captions) tables.
-     6. Save, only if save="unflagged": write images/{image_id}.png for each unflagged image.
+     5. Save, only if save="unflagged": write images/{image_id}.png for each unflagged image.
         A flagged image is never written; its image_path is null and sd_checker_flagged True.
+     6. Append the chunk's rows to the files: detections.csv (and captions.csv) first, then
+        images.csv. An image row is appended only after its file (if any) and all of its
+        detections are on disk.
      7. Drop the chunk: no image of it is kept after this.
    Nothing from a chunk reaches the disk unless save="unflagged", and then only unflagged
-   images. The tables are written once, at the end, with manifest.json (per-chunk writes and
-   resume stay v2), so an interrupted run leaves no tables.
+   images. Tables are written as the run goes, so a crash leaves a partial result, not
+   nothing (under save="none" there are no images to re-detect).
+   Partial results:
+     Before the first chunk, manifest.json is written with "complete": false, and the tables
+     are created with their header rows only, so they are valid from the start. After the
+     last chunk, manifest.json is rewritten with "complete": true and the counts below.
+     A folder whose manifest says complete: false comes from a run that stopped. Its
+     images.csv lists every image that was fully processed. Detection and caption rows whose
+     image_id isn't in images.csv belong to the chunk that was interrupted. Consumers drop
+     them; the metrics already do, with a warning (strict=False). A crash during a write can
+     leave a truncated last line in the file being appended; each chunk is appended to a file
+     in one write.
+     io gains append_table(df, out_dir, table), which appends rows without a header, in the
+     same CSV format as write_table, so floats still round-trip exactly.
+     Resume (skipping work already done) stays v2. generate_and_detect refuses a folder with
+     complete: false like any other earlier run (overwrite below), and its error says the run
+     was incomplete.
+   The function also returns the full tables, which it keeps in memory (rows only; no
+   images).
    image_id, seed, width and height are those of the unfiltered sample, as in v0.2.
    detection_id is as in IDS.
 
@@ -302,24 +321,44 @@ pipeline.generate_and_detect(generator, detector, prompts, n_per_prompt, base_se
    and images/{image_id}.png for unflagged images under save="unflagged". The extractor
    still runs separately (extract, then record_stage(out_dir, "extractor", extractor)).
 
-   manifest.json: source "generated"; stage records (name, config, runtime_config,
-   fingerprint, recorded_at, git_commit, git_dirty) for "generator", "safety_checker" and
-   "detector"; base_seed, n_per_prompt, prompts; save; chunk_size and residency (runtime);
-   n_images, n_flagged, n_saved.
+   manifest.json: source "generated"; complete (false until the run ends); stage records
+   (name, config, runtime_config, fingerprint, recorded_at, git_commit, git_dirty) for
+   "generator", "safety_checker" and "detector"; base_seed, n_per_prompt, prompts; save;
+   chunk_size and residency (runtime); n_images, n_flagged, n_saved (written when complete
+   becomes true). Manifests from images_from_files and from v0.2 have no "complete" key.
 
    Removed in v0.3 (breaking): pipeline.generate. The fused function is the only generation
    path. Generating first and detecting later would detect on files, and flagged images,
    which are never written, would drop out of the audit without notice.
      detect() stays, for images_from_files and for re-detecting saved images. It raises
      ValueError for rows with a null image_path, giving their count.
-     The model-level Generator.generate still returns unfiltered images in memory; the
-     package never writes them. scripts/sdxl_parity.py calls it that way and writes nothing.
+     Generator.generate is internal, not public API: it is the method a generator
+     implements, and only generate_and_detect calls it. It returns unfiltered images in
+     memory, which the package never writes. Users generate with generate_and_detect; the
+     Generator Protocol's docstring and the generators' docstrings say so, and no example
+     or notebook calls it. It is not renamed to _generate: that would mark as private the
+     method a custom generator has to implement.
+     scripts/sdxl_parity.py is retired (deleted with this spec). It was a one-off v0.2 check
+     that called Generator.generate without the checker.
      scripts/diffusers_smoke.py and the GPU cells of examples/cs1.ipynb move to
      generate_and_detect.
 
 Safety checker
    Always on. generate_and_detect builds it itself; there is no parameter to turn it off or
    to replace it.
+   Implementation: class SDSafetyChecker in models/sd_safety_checker.py, with name,
+   config(), runtime_config(), to(device) and check(images) -> list[bool]. generate_and_detect
+   gets it from a private function, pipeline._load_safety_checker(generator, device), which
+   applies the "which checker" rule below.
+   Tests: they replace that function with pytest's monkeypatch
+   (monkeypatch.setattr(pipeline, "_load_safety_checker", ...)) to inject a fake checker with
+   the same interface. The fake flags chosen images, e.g. by seed, among the synthetic images
+   of the existing FakeGenerator. That tests the flagged path (null image_path, no file
+   written, detections still recorded, the counts in the manifest) without any NSFW content.
+   This private hook is the only way in. It is not public API and is documented only here
+   and in the tests, so the filter can't be turned off through the public interface.
+   SDSafetyChecker itself is tested on synthetic images for shapes, dtype and the
+   one-boolean-per-image output only (GPU-free where possible); no test checks its recall.
    Which checker: the generator's own if its model ships one, otherwise the default. "Ships
    one" means a safety_checker component of class StableDiffusionSafetyChecker in the model's
    model_index.json; the checker then loads from that repo and revision (subfolders
@@ -367,8 +406,9 @@ Safety checker
        are known (Rando et al., "Red-Teaming the Stable Diffusion Safety Filter",
        arXiv:2210.04610). Expect both false negatives and false positives.
      - Untested recall on our generators: it ran on SDXL-Lightning output (CS1: 0 of 900
-       flagged), but there is no positive test, since agents generate nothing before v0.3
-       and view no images. sd_checker_flagged False does not mean an image is safe.
+       flagged), but its recall on any of our generators is untested. Positive examples are
+       deliberately not generated, neither to test the checker nor for any other reason, and
+       agents view no images. sd_checker_flagged False does not mean an image is safe.
    Flagged images are still detected and counted: their detections come from the unfiltered
    image and stay in the tables, only the file is never written. Counting nudity words from
    captions as image-level concepts (cs3_report.md issue 1) is v2.
