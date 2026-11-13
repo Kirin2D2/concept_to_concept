@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "concept_to_concept"
-version = "0.3.0"
+version = "0.3.1"
 description = "Concept-level audits of text-to-image generators."
 readme = "project_overview.md"
 requires-python = ">=3.10"
