@@ -499,6 +499,27 @@ Branch `spec/v0.3-plan` off `origin/main` (`37d2819`). Docs only. Decided on 202
   - v1.0: `cs1.ipynb` plus a README quickstart (no cs3 or cs5 notebooks).
   - v2: the spaCy re-run is CS1 only; the AIGI study re-extracts on its own side. New item: an optional NSFW flag for ingested datasets (flag only, files untouched). Resume and parquet stay in v2.
 
+### v0.2 step 7: per-metric demos (`examples/metrics.ipynb`), concept_stability in `examples/cs1.ipynb`
+
+Branch `feat/v0.2-metric-demos` off `main` (`931509c`).
+
+- **Plan changed from the v0.3-plan entry above.** The demos go in a new notebook, `examples/metrics.ipynb`, and `cs1.ipynb` stays the tutorial. `project_overview.md`: step 7 and the v1.0 line (which now ships both notebooks) are updated to match.
+- **New `examples/metrics.ipynb`.** One section per `metrics` function (`functions_spec.md` 1-6), each with:
+  - the formula as `functions_spec.md` writes it;
+  - one call on the CS1 data (the QA run's `images`, the re-extracted `any_noun` concepts);
+  - the value worked out by hand beside the function's value.
+  - The counts M, n(c), n_t(c), K_t and n(c, c') are recounted from the two tables by a small helper, `n(*concepts, prompt=)`, not taken from `metrics`, so each check is independent.
+  - Examples: `path` (functions 1); `woman` in "young person jogging" (function 2); leggings and woman, n = 118 of 900 images, with lift 3.418 (functions 3 and 4, all three measures, both conditional directions and the three diagonals); `man` (function 5); `woman` (function 6). All 17 checks print `match`.
+  - `concept_examples` has no formula. Its demo states the rule and checks that each returned box is that image's largest-area `man` box (Florence-2 gives no scores).
+  - `concept_stability` carries the step 7 note: p is the mean of P(c | t) over prompts, equal to the pooled n(c) / M when every K_t is equal, as in CS1 (K_t = 100).
+  - No GPU cells. Executed top to bottom with `jupyter nbconvert --execute --inplace`.
+- **`examples/cs1.ipynb`.** Three changes:
+  - New "Concept stability" subsection at the end of §6: one call (`min_count=50`, the 5 most persistent and 5 most triggered concepts), a short explanation and the mean-over-prompts note. It also checks that p equals concept_frequency's pooled n(c) / M for all 28 concepts shown (True).
+  - §5's markdown points to `metrics.ipynb`.
+  - Code cells renumbered 1-19 in order. Only cell-level execution counts change, since no output carries one.
+- **Executing cs1.ipynb.** A copy was executed top to bottom with `RUN_GPU=False` (nbclient). Only the new cell's outputs were copied into the notebook; every existing cell's outputs are unchanged (asserted), including both GPU cells (2a, 3a), which keep their 2026-10-25 `RUN_GPU=True` outputs. In the fresh run, every other existing cell reproduced its committed output exactly, except 2b's manifest (`created_at` and `git_commit` only), which keeps its committed output.
+- Both notebooks: no error or stderr outputs, and no local paths. The kernel imported the package from this checkout's `src`. Neither run folder was modified.
+
 ### Environment
 
 - Hugging Face cache moved out of the repo: `HF_HOME` set (user scope) to `C:\Users\kirin\.cache\huggingface`, and the existing `models--*` folders moved into its `hub/`. The old code caused the in-repo cache by passing `cache_dir="./"`.
