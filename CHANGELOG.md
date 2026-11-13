@@ -4,6 +4,37 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
 
 ## Unreleased
 
+### v0.3 spec: safe generation (`functions_spec.md`, `project_overview.md`, `scripts/qa/v0.3_sizing.*`)
+
+Branch `spec/v0.3-safe-gen` off `origin/main` (`0e72c7b`). Docs and measurements only: nothing in `src/` changed, and nothing was generated (ROADMAP v0.3). The measurements read the existing CS1 images through the pipeline stages; no image was viewed.
+
+- **New `functions_spec.md` section SAFE GENERATION.**
+  - **`pipeline.generate_and_detect`** is the only generation path. Per chunk of (prompt, seed) pairs: generate → black-image check → safety checker → detect on the unfiltered images → append table rows → save → drop the chunk. Chunks stay in CPU RAM, and tables and manifest are written once at the end. `chunk_size` (default 32) is separate from the generator's and detector's `batch_size`.
+  - **`residency="resident"`** (default) or **`"swap"`**. Swap moves the generator, then the detector and checker, between CPU RAM and the GPU each chunk, so it needs optional `to(device)` methods on `Generator` and `Detector`. A generator too large for the GPU even alone (FLUX.1-class on 16 GB) isn't handled in v0.3.
+  - **`save="none"`** (default: no image files, tables kept) or **`"unflagged"`**. A flagged image is never written: its `image_path` is null and `sd_checker_flagged` is True.
+- **Breaking: `pipeline.generate` is removed.** Generating first and detecting later would drop flagged, never-written images from the audit without notice. `detect()` stays, for `images_from_files` and saved images, and raises for null paths. `scripts/diffusers_smoke.py` and the GPU cells of `examples/cs1.ipynb` move to `generate_and_detect` in the implementation. `scripts/sdxl_parity.py` keeps calling `Generator.generate` in memory and writes nothing.
+- **Safety checker, always on, with no parameter to disable or replace it.**
+  - It is the model's own `StableDiffusionSafetyChecker` if the model ships one, otherwise diffusers' class with the CompVis weights. Those load from the safetensors copy in `CompVis/stable-diffusion-v1-4` (`133a221b`), whose tensors are bit-identical to `CompVis/stable-diffusion-safety-checker` (`cb41f3a2`, pickle only). Another checker class raises `NotImplementedError`.
+  - **None of our generators ships one**, checked from the Hub's `model_index.json` files: SDXL base 1.0, SDXL-Lightning (UNet only), the SD 2.1 mirror (null), PixArt-alpha, SD3-medium and FLUX.1-dev.
+  - A pipeline that ships a checker loads with `safety_checker=None`, so the pipeline can't black out images before detection.
+  - New optional `Generator.safety_checker_source()`.
+  - The spec lists the checker's limits: whole-image verdict, no localization, sexual content only (17 + 3 fixed CLIP embeddings), a 224×224 centre crop, bypassable, and recall untested on SDXL output.
+- **The checker is its own manifest stage** (`"safety_checker"`: id, revision, class, dtype, `always_on: true`), outside every generator's `config()` and fingerprint. **This reverses the v0.3 plan** ("the filter goes in config() and the fingerprint"): the image an ID names, and its detections, are the unfiltered sample, which doesn't depend on the checker. v0.3 keeps CS1's image IDs. The DiffusersGenerator paragraph and the IDS section say so.
+- **Images table:** `image_path` is nullable. New column **`sd_checker_flagged`** (nullable boolean): the checker's verdict, not ground-truth NSFW, and `<NA>` for `images_from_files`. Every image is a row whether saved or not, so metrics count flagged images. `concept_examples` samples only saved images; `plot_concept` rejects null paths.
+- **Black-image check** runs on the unfiltered image only, so a black image now always means a float16 NaN failure.
+- **Moved to v2:** box-less, image-level concepts (`cs3_report.md` issue 1). Both ROADMAP entries are updated.
+- **Florence-2 batch drift (found here, cause open, new v2 item). Counts below reproduced exactly in a second run of the committed script.** With `batch_size > 1`, an image's caption depends on the other images in its batch. It persists in float32 and with greedy decoding, and 8 identical copies give the batch-1 caption, so it is not float16 rounding. At batch 8 vs 1 on 48 CS1 images:
+  - 42 captions differ;
+  - 27 images keep the same WordNet concept set (mean Jaccard 0.92);
+  - "shorts" is found in 33 images instead of 29.
+  The detector `batch_size` default stays 1; the spec documents 8 as a faster option that changes results.
+- **Measurements** (RTX 5080 Laptop, 16 GB), in `scripts/qa/v0.3_sizing.md`, by the new `scripts/qa/v0.3_sizing.py`:
+  - weights: SDXL-Lightning 3.47 B parameters (6.94 GB fp16), Florence-2-large 0.78 B (1.55 GB), SD checker 0.30 B (0.61 GB), FLUX.1-dev transformer 11.9 B (23.8 GB);
+  - Florence-2 at batch 1/2/4/8: 1.55–1.81 / 0.97–1.20 / 0.65–0.83 / 0.48–0.58 s per image over two runs, peak 1.8–4.8 GiB;
+  - checker: about 15 ms forward per image (batch 1), 0.6 GiB, 0 of 900 CS1 images flagged;
+  - CPU↔GPU moves: SDXL-Lightning 1.0–1.2 s to the GPU and 0.9–2.1 s back.
+- **Proposed 16 GB defaults:** `residency="resident"` (8.6 GiB of weights), `chunk_size=32` (2–4% swap overhead), detector `batch_size=1`. SDXL's generation peak is unmeasured, since nothing may generate yet. It is the implementation's first GPU check, and it can change the residency default.
+
 ## v0.2.0
 
 ### v0.2 spec (`project_overview.md`, `functions_spec.md`)
