@@ -4,6 +4,8 @@ Rewrite of concept_to_concept, started on the orphan branch `rewrite`. The previ
 
 ## Unreleased
 
+## v0.2.0
+
 ### Spec (`project_overview.md`, `functions_spec.md`)
 
 - Made `functions_spec.md` the single source of truth for the tables. Defined `images`, `detections` and `concepts` with xyxy absolute-pixel box columns (`x1, y1, x2, y2`), and closed the overview's bbox TODO.
@@ -519,6 +521,14 @@ Branch `feat/v0.2-metric-demos` off `main` (`931509c`).
   - Code cells renumbered 1-19 in order. Only cell-level execution counts change, since no output carries one.
 - **Executing cs1.ipynb.** A copy was executed top to bottom with `RUN_GPU=False` (nbclient). Only the new cell's outputs were copied into the notebook; every existing cell's outputs are unchanged (asserted), including both GPU cells (2a, 3a), which keep their 2026-10-25 `RUN_GPU=True` outputs. In the fresh run, every other existing cell reproduced its committed output exactly, except 2b's manifest (`created_at` and `git_commit` only), which keeps its committed output.
 - Both notebooks: no error or stderr outputs, and no local paths. The kernel imported the package from this checkout's `src`. Neither run folder was modified.
+
+### v0.2 step 8: release v0.2.0
+
+Branch `release/v0.2.0` off `main` (`7403282`, PR #11 merged).
+
+- Moved every Unreleased entry under v0.2.0. That includes the v0.1 entries: v0.1 had a tag (`v0.1.0-wordnet`) but no release heading.
+- Set the version to `0.2.0` (was `0.1.0.dev0`) in the two places it is defined: `pyproject.toml` and `__version__` in `src/concept_to_concept/__init__.py`. `pipeline.py` only imports `__version__` for the manifest. Recorded manifests that show `0.1.0.dev0` (in `scripts/qa/cs1_report.md` and the outputs of `examples/cs1.ipynb`) are records of past runs and are left as they are.
+- The tag `v0.2.0` goes on main's merge commit after this PR is merged.
 
 ### Environment
 
