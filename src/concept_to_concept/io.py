@@ -46,8 +46,26 @@ def write_table(df: pd.DataFrame, out_dir: str | Path, table: str) -> Path:
     return path
 
 
+def append_table(df: pd.DataFrame, out_dir: str | Path, table: str) -> Path:
+    """Append the rows of `df` to `table` in `out_dir`, without a header.
+
+    The file must exist (written by write_table, e.g. with no rows) and `df` must have its
+    columns in the file's order. The rows are formatted as write_table formats them, so floats
+    still round-trip exactly, and are appended in a single write.
+    """
+    path = _table_path(out_dir, table)
+    header = list(pd.read_csv(path, nrows=0).columns)
+    if list(df.columns) != header:
+        raise ValueError(f"columns {list(df.columns)} don't match {path.name}'s header {header}")
+    with open(path, "a", encoding="utf-8", newline="") as f:
+        f.write(df.to_csv(index=False, header=False))
+    return path
+
+
 def read_table(out_dir: str | Path, table: str) -> pd.DataFrame:
     """Read `table` from `out_dir`, keeping text columns as strings and seed as a nullable integer.
+
+    sd_checker_flagged, if present, is read as a nullable boolean.
 
     Only empty cells are read as missing, so labels such as "nan", "NA" or "null" (e.g. the
     concept "nan", a grandmother) stay strings.
@@ -61,6 +79,8 @@ def read_table(out_dir: str | Path, table: str) -> pd.DataFrame:
     dtype: dict[str, Any] = {c: str for c in TEXT_COLUMNS if c in header}
     if "seed" in header:
         dtype["seed"] = "Int64"
+    if "sd_checker_flagged" in header:
+        dtype["sd_checker_flagged"] = "boolean"
     return pd.read_csv(path, dtype=dtype, keep_default_na=False, na_values=[""], float_precision="round_trip")
 
 

@@ -9,7 +9,11 @@ import pandas as pd
 
 BOX_COLUMNS = ["x1", "y1", "x2", "y2"]
 
-IMAGES_COLUMNS = ["image_id", "image_path", "prompt", "width", "height", "seed"]
+# The columns every images table the package writes has, in order. sd_checker_flagged (v0.3) is
+# the SD safety checker's verdict for generated images and <NA> for images_from_files.
+IMAGES_COLUMNS = ["image_id", "image_path", "prompt", "width", "height", "seed", "sd_checker_flagged"]
+# validate_images requires only these, so v0.2 tables (no sd_checker_flagged) stay valid.
+REQUIRED_IMAGES_COLUMNS = IMAGES_COLUMNS[:6]
 DETECTIONS_COLUMNS = ["detection_id", "image_id", "raw_label", *BOX_COLUMNS, "score", "detector"]
 CONCEPTS_COLUMNS = ["image_id", "detection_id", "concept", *BOX_COLUMNS, "score"]
 # Optional: one caption per image, from detectors that caption (e.g. Florence-2 caption + grounding).
@@ -30,11 +34,12 @@ def _check(df: pd.DataFrame, columns: list[str], key: list[str], table: str) -> 
 
 
 def validate_images(images: pd.DataFrame) -> None:
-    """Raise ValueError unless `images` has every images column and unique image_id.
+    """Raise ValueError unless `images` has the required images columns and unique image_id.
 
-    Extra columns are allowed and passed through unchanged.
+    sd_checker_flagged is not required, so tables written before v0.3 stay valid. Extra
+    columns are allowed and passed through unchanged.
     """
-    _check(images, IMAGES_COLUMNS, ["image_id"], "images")
+    _check(images, REQUIRED_IMAGES_COLUMNS, ["image_id"], "images")
 
 
 def validate_detections(detections: pd.DataFrame) -> None:

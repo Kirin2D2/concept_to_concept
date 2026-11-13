@@ -148,7 +148,7 @@ v0.3: safe generation, before any further generation. No generating code is run 
   - pipeline.generate is removed (breaking): generating first and detecting later would drop flagged, never-written images from the audit. detect() stays, for images_from_files.
   - Tests inject a fake checker by monkeypatching the private pipeline._load_safety_checker; there is no public way to replace or disable the checker. Its recall on our generators is untested, and positives are deliberately not generated.
   - Generators only: images_from_files datasets are not filtered (v2 item below).
-  - Implementation, after the spec is approved: the first GPU check measures SDXL-Lightning's generation peak VRAM with all models resident, which sets the residency default (the spec assumes it fits). scripts/diffusers_smoke.py and the GPU cells of examples/cs1.ipynb move to generate_and_detect.
+  - Implementation (feat/v0.3-safe-gen): with all models resident, SDXL-Lightning's generation peaks at 12.51 GiB of 14.71 GiB free, so the resident default stands. A 9 x 10 CS1 run reproduces CS1's image_ids, detections and captions exactly (scripts/qa/v0.3_sizing.md section 8). scripts/diffusers_smoke.py (now SDXL base with CS1 prompts) and the GPU cell 2a of examples/cs1.ipynb run through generate_and_detect.
   - Detector batch_size stays 1 by default: Florence-2 batches change captions with the other images in the batch (cause open, v2 item below).
 
 v1.0: pip release with WordNetExtractor as the default extractor, after review with the paper's author. Ships examples/cs1.ipynb and examples/metrics.ipynb plus a README quickstart, which replaces the general pipeline walk-through.
@@ -156,6 +156,7 @@ v1.0: pip release with WordNetExtractor as the default extractor, after review w
 v2 / LATER
 - spaCy ConceptExtractor (design to be agreed first). Then re-run CS1 with it and compare against its v0.x WordNet baseline. The AIGI study re-extracts on its own side.
 - Optional NSFW flag for ingested datasets (images_from_files): flag only, files untouched.
+- Pluggable safety checker: a checker interface with the SD checker as the default and still no way to turn checking off. Main candidate: ShieldGemma 2 (google/shieldgemma-2-4b-it; 4.3B params; sexually explicit, violence/gore and dangerous content, for synthetic and natural images; gated Gemma license). It needs residency="swap" beside SDXL on 16 GB. Its per-category flags would also be audit results. Choose with the paper's author, since it changes what the package's safety filter is. Small ViT NSFW classifiers (Freepik, Falconsai) and NudeNet were considered: sexual content only, and UnsafeBench (arXiv 2405.03486) finds such classifiers trained on real images degrade on AI-generated ones. LlavaGuard is too slow (several seconds per image).
 - Resuming after a crash (skip completed work). generate_and_detect already appends its tables per chunk and marks manifest.json complete: false until the end (v0.3); detect and extract still write once. The hash IDs and manifest.json are already in v1 so saved outputs stay valid.
 - transformers 5.x.
 - Detectors without boxes (BLIP-VQA etc.): nullable boxes, whole-image fallback in viz. GroundingDINO-style detectors that need a text vocabulary.

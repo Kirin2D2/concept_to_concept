@@ -148,3 +148,14 @@ def test_detect_return_captions(image_dir, image_table):
 def test_return_captions_needs_a_captioning_detector(image_dir, image_table):
     with pytest.raises(TypeError, match="captions"):
         pipeline.detect(FakeDetector({}), image_table, image_root=image_dir, return_captions=True)
+
+
+def test_detect_refuses_images_without_a_file(image_dir, image_table):
+    table = image_table.assign(image_path=["a.png", None, None])
+    with pytest.raises(ValueError, match="2 images have no image_path"):
+        pipeline.detect(FakeDetector({10: []}), table, image_root=image_dir)
+
+
+def test_detect_boxes_are_float(image_dir, image_table):
+    out = pipeline.detect(FakeDetector({10: ["a"], 20: [], 30: []}), image_table, image_root=image_dir)
+    assert all(out[c].dtype == float for c in ["x1", "y1", "x2", "y2", "score"])

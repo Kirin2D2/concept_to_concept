@@ -12,8 +12,14 @@ import pytest
 from PIL import Image
 
 from concept_to_concept import io, pipeline, tables
-from concept_to_concept.ids import derive_seed
-from concept_to_concept.interfaces import Generator
+from concept_to_concept.ids import derive_seed, detection_id, fingerprint, generated_image_id
+from concept_to_concept.interfaces import Detector, Generator, RawDetection
+
+REAL_LOAD_SAFETY_CHECKER = pipeline._load_safety_checker
+
+
+def seed_color(seed):
+    return (seed % 256, (seed >> 8) % 256, (seed >> 16) % 256)
 
 
 class FakeGenerator:
@@ -21,10 +27,12 @@ class FakeGenerator:
 
     name = "fake-generator"
 
-    def __init__(self, version=1, device="cpu"):
+    def __init__(self, version=1, device="cpu", black_seeds=()):
         self.version = version
         self.device = device
+        self.black_seeds = set(black_seeds)
         self.calls = []
+        self.moves = []
 
     def config(self):
         return {"version": self.version}
@@ -34,97 +42,374 @@ class FakeGenerator:
 
     def generate(self, prompt, seeds):
         self.calls.append((prompt, list(seeds)))
-        return [Image.new("RGB", (8, 4), (s % 256, (s >> 8) % 256, (s >> 16) % 256)) for s in seeds]
+        return [Image.new("RGB", (8, 4), (0, 0, 0) if s in self.black_seeds else seed_color(s)) for s in seeds]
+
+    def to(self, device):
+        self.moves.append(("generator", device))
 
 
-def test_fake_satisfies_interface():
+class FakeDetector:
+    """One detection per image, labelled with the image's red value, plus a second one for odd
+    red values, so detection counts vary. Records how it is batched and moved."""
+
+    name = "fake-detector"
+
+    def __init__(self, device="cpu", fail_on_call=None):
+        self.device = device
+        self.fail_on_call = fail_on_call
+        self.batches = []
+        self.moves = None
+
+    def config(self):
+        return {"version": 1}
+
+    def runtime_config(self):
+        return {"device": self.device}
+
+    def detect(self, images):
+        self.batches.append(len(images))
+        if self.fail_on_call == len(self.batches):
+            raise RuntimeError("detector crashed")
+        out = []
+        for image in images:
+            red = image.getpixel((0, 0))[0]
+            dets = [RawDetection(f"red {red}", 0, 0, 4, 2)]
+            if red % 2:
+                dets.append(RawDetection("odd", 1.5, 0.25, 8, 4, 0.5))
+            out.append(dets)
+        return out
+
+    def to(self, device):
+        if self.moves is not None:
+            self.moves.append(("detector", device))
+
+
+class FakeCaptioningDetector(FakeDetector):
+    def detect_with_captions(self, images):
+        return [f"caption {image.getpixel((0, 0))[0]}" for image in images], self.detect(images)
+
+
+class FakeChecker:
+    """Flags images whose colour is that of a seed in flag_seeds. Stands in for SDSafetyChecker."""
+
+    name = "fake-checker"
+
+    def __init__(self):
+        self.flag_seeds = set()
+        self.batches = []
+        self.moves = None
+        self.device = None
+        self.wrong_count = False
+
+    def config(self):
+        return {"always_on": True, "version": 1}
+
+    def runtime_config(self):
+        return {"device": self.device}
+
+    def check(self, images):
+        self.batches.append(len(images))
+        colors = {seed_color(s) for s in self.flag_seeds}
+        flags = [image.getpixel((0, 0)) in colors for image in images]
+        return flags[:-1] if self.wrong_count else flags
+
+    def to(self, device):
+        if self.moves is not None:
+            self.moves.append(("checker", device))
+
+
+@pytest.fixture(autouse=True)
+def checker(monkeypatch):
+    """Every generate_and_detect call in this module gets this fake checker (the private hook
+    the spec names; there is no public way to replace the checker)."""
+    fake = FakeChecker()
+
+    def load(generator, device):
+        fake.device = device
+        return fake
+
+    monkeypatch.setattr(pipeline, "_load_safety_checker", load)
+    return fake
+
+
+def run(out_dir, prompts=("a cat",), n=1, generator=None, detector=None, **kwargs):
+    return pipeline.generate_and_detect(
+        generator or FakeGenerator(), detector or FakeDetector(), list(prompts), n, 7, out_dir, **kwargs
+    )
+
+
+def seeds_of(prompts, n, base_seed=7):
+    return [derive_seed(base_seed, p, k) for p in prompts for k in range(n)]
+
+
+def test_fakes_satisfy_interfaces():
     assert isinstance(FakeGenerator(), Generator)
+    assert isinstance(FakeDetector(), Detector)
 
 
-class TestGenerate:
-    def test_images_table_and_files(self, tmp_path):
-        out = pipeline.generate(FakeGenerator(), ["a cat", "a dog"], n_per_prompt=3, base_seed=7, out_dir=tmp_path)
-        tables.validate_images(out)
-        assert len(out) == 6 and out["image_id"].is_unique
-        assert out["prompt"].tolist() == ["a cat"] * 3 + ["a dog"] * 3
-        assert out["seed"].tolist() == [derive_seed(7, p, k) for p in ["a cat", "a dog"] for k in range(3)]
-        assert (out["width"] == 8).all() and (out["height"] == 4).all()
-        for path in out["image_path"]:
-            assert path.startswith("images/") and (tmp_path / path).is_file()
-        pd.testing.assert_frame_equal(io.read_table(tmp_path, "images"), out, check_dtype=False)
+class TestGenerateAndDetect:
+    def test_tables_and_ids(self, tmp_path):
+        images, detections = run(tmp_path, ["a cat", "a dog"], n=3)
+        tables.validate_images(images)
+        tables.validate_detections(detections)
+        assert list(images.columns) == tables.IMAGES_COLUMNS
+        assert images["prompt"].tolist() == ["a cat"] * 3 + ["a dog"] * 3
+        assert images["seed"].tolist() == seeds_of(["a cat", "a dog"], 3)
+        generator_fp = fingerprint("fake-generator", {"version": 1})
+        # The checker doesn't enter image_id: same formula as v0.2.
+        assert images["image_id"].tolist() == [
+            generated_image_id(generator_fp, p, s) for p, s in zip(images["prompt"], images["seed"])
+        ]
+        assert (images["width"] == 8).all() and (images["height"] == 4).all()
+        assert images["image_path"].isna().all() and not images["sd_checker_flagged"].any()
+        assert not (tmp_path / "images").exists()  # save="none" writes no image file
+        detector_fp = fingerprint("fake-detector", {"version": 1})
+        first = detections[detections["image_id"] == images["image_id"][0]]
+        assert first["detection_id"].tolist() == [
+            detection_id(images["image_id"][0], detector_fp, k) for k in range(len(first))
+        ]
+        pd.testing.assert_frame_equal(io.read_table(tmp_path, "images"), images, check_dtype=False)
+        assert str(io.read_table(tmp_path, "images")["sd_checker_flagged"].dtype) == "boolean"
+        pd.testing.assert_frame_equal(io.read_table(tmp_path, "detections"), detections, check_dtype=False)
+
+    def test_mixed_verdicts_per_image(self, tmp_path, checker):
+        # chunk_size 4 over 2 prompts x 3: chunk 1 = cat0 cat1 cat2 dog0 (spans both prompts),
+        # chunk 2 = dog1 dog2. Flag cat1 (not the first position) and dog0 (last of the spanning
+        # chunk), nothing else.
+        seeds = seeds_of(["a cat", "a dog"], 3)
+        checker.flag_seeds = {seeds[1], seeds[3]}
+        generator = FakeGenerator()
+        images, detections = run(tmp_path, ["a cat", "a dog"], n=3, generator=generator, save="unflagged", chunk_size=4)
+        assert generator.calls == [("a cat", seeds[:3]), ("a dog", seeds[3:4]), ("a dog", seeds[4:])]
+        assert checker.batches == [4, 2]
+        expected = [False, True, False, True, False, False]
+        assert images["sd_checker_flagged"].tolist() == expected
+        for image_id, flagged, path in zip(images["image_id"], expected, images["image_path"]):
+            if flagged:
+                assert pd.isna(path)
+                assert not (tmp_path / "images" / f"{image_id}.png").exists()
+            else:
+                assert path == f"images/{image_id}.png"
+                with Image.open(tmp_path / path) as saved:
+                    assert saved.getpixel((0, 0)) == seed_color(int(images.set_index("image_id").loc[image_id, "seed"]))
+        assert sorted(p.name for p in (tmp_path / "images").iterdir()) == sorted(
+            f"{i}.png" for i, f in zip(images["image_id"], expected) if not f
+        )
+        # Flagged images are still detected and counted.
+        assert set(detections["image_id"]) == set(images["image_id"])
+        read = io.read_table(tmp_path, "images")
+        assert read["sd_checker_flagged"].tolist() == expected
+        assert read["image_path"].isna().tolist() == expected
+        manifest = io.read_manifest(tmp_path)
+        assert (manifest["n_images"], manifest["n_flagged"], manifest["n_saved"]) == (6, 2, 4)
+
+    @pytest.mark.parametrize("chunk_size", [1, 2, 5, 100])
+    def test_chunk_size_does_not_change_outputs(self, tmp_path, checker, chunk_size):
+        checker.flag_seeds = {seeds_of(["a cat"], 3)[2]}
+        reference = run(tmp_path / "ref", ["a cat", "a dog"], n=3, chunk_size=3)
+        out = run(tmp_path / "run", ["a cat", "a dog"], n=3, chunk_size=chunk_size)
+        for a, b in zip(reference, out):
+            pd.testing.assert_frame_equal(a, b)
+        for table in ("images", "detections"):
+            assert (tmp_path / "ref" / f"{table}.csv").read_bytes() == (tmp_path / "run" / f"{table}.csv").read_bytes()
 
     def test_ids_stable_under_reordering_and_additions(self, tmp_path):
-        first = pipeline.generate(FakeGenerator(), ["a cat", "a dog"], 2, 7, tmp_path / "one")
-        second = pipeline.generate(FakeGenerator(), ["a bird", "a dog", "a cat"], 2, 7, tmp_path / "two")
+        first, _ = run(tmp_path / "one", ["a cat", "a dog"], n=2)
+        second, _ = run(tmp_path / "two", ["a bird", "a dog", "a cat"], n=2)
         assert set(first["image_id"]) <= set(second["image_id"])
-        assert set(first["seed"]) <= set(second["seed"])
 
     def test_ids_depend_on_generator_config_not_runtime(self, tmp_path):
-        base = pipeline.generate(FakeGenerator(), ["a cat"], 2, 7, tmp_path / "a")
-        other_device = pipeline.generate(FakeGenerator(device="cuda"), ["a cat"], 2, 7, tmp_path / "b")
-        other_config = pipeline.generate(FakeGenerator(version=2), ["a cat"], 2, 7, tmp_path / "c")
+        base, _ = run(tmp_path / "a", n=2)
+        other_device, _ = run(tmp_path / "b", n=2, generator=FakeGenerator(device="cuda"))
+        other_config, _ = run(tmp_path / "c", n=2, generator=FakeGenerator(version=2))
         assert base["image_id"].tolist() == other_device["image_id"].tolist()
         assert set(base["image_id"]).isdisjoint(other_config["image_id"])
 
     def test_duplicate_prompts_dropped_with_warning(self, tmp_path):
         generator = FakeGenerator()
         with pytest.warns(UserWarning, match="1 duplicate prompts"):
-            out = pipeline.generate(generator, ["a cat", "a dog", "a cat"], 2, 7, tmp_path)
+            images, _ = run(tmp_path, ["a cat", "a dog", "a cat"], n=2, generator=generator)
         assert [p for p, _ in generator.calls] == ["a cat", "a dog"]
-        assert len(out) == 4
+        assert len(images) == 4
 
-    def test_bad_arguments(self, tmp_path):
+    @pytest.mark.parametrize(
+        "kwargs, error, match",
+        [
+            (dict(n=0), ValueError, "n_per_prompt"),
+            (dict(chunk_size=0), ValueError, "chunk_size"),
+            (dict(save="filtered"), ValueError, "save must be one of"),
+            (dict(residency="offload"), ValueError, "residency must be one of"),
+            (dict(return_captions=True), TypeError, "does not produce captions"),
+        ],
+    )
+    def test_bad_arguments(self, tmp_path, kwargs, error, match):
+        with pytest.raises(error, match=match):
+            run(tmp_path, **kwargs)
+        assert not tmp_path.joinpath("manifest.json").exists()  # checked before anything is written
+
+    def test_prompts_as_a_single_string(self, tmp_path):
         with pytest.raises(TypeError, match="single string"):
-            pipeline.generate(FakeGenerator(), "a cat", 2, 7, tmp_path)
-        with pytest.raises(ValueError, match="n_per_prompt"):
-            pipeline.generate(FakeGenerator(), ["a cat"], 0, 7, tmp_path)
+            pipeline.generate_and_detect(FakeGenerator(), FakeDetector(), "a cat", 1, 7, tmp_path)
+
+    def test_return_captions(self, tmp_path):
+        images, detections, captions = run(tmp_path, ["a cat", "a dog"], n=2, detector=FakeCaptioningDetector(),
+                                           return_captions=True, chunk_size=3)
+        assert captions["image_id"].tolist() == images["image_id"].tolist()
+        assert captions["caption"].tolist() == [f"caption {seed_color(s)[0]}" for s in images["seed"]]
+        pd.testing.assert_frame_equal(io.read_table(tmp_path, "captions"), captions, check_dtype=False)
+
+    def test_black_image_is_a_nan_failure(self, tmp_path):
+        seed = seeds_of(["a cat"], 2)[1]
+        with pytest.raises(RuntimeError, match=f"all-black image for prompt 'a cat', seed {seed}: a NaN failure"):
+            run(tmp_path, n=2, generator=FakeGenerator(black_seeds={seed}))
+
+    def test_wrong_result_counts(self, tmp_path, checker):
+        class ShortGenerator(FakeGenerator):
+            def generate(self, prompt, seeds):
+                return super().generate(prompt, seeds)[:-1]
+
+        with pytest.raises(ValueError, match="generator returned 1 images for 2 seeds"):
+            run(tmp_path / "a", n=2, generator=ShortGenerator())
+        checker.wrong_count = True
+        with pytest.raises(ValueError, match="safety checker returned 1 verdicts for 2 images"):
+            run(tmp_path / "b", n=2)
+
+    def test_crash_leaves_the_chunks_done(self, tmp_path):
+        # The detector fails on its 2nd call: chunk 1 (2 images) is on disk, chunk 2 is not.
+        with pytest.raises(RuntimeError, match="detector crashed"):
+            run(tmp_path, ["a cat", "a dog"], n=2, detector=FakeDetector(fail_on_call=2), chunk_size=2)
+        manifest = io.read_manifest(tmp_path)
+        assert manifest["complete"] is False and "n_images" not in manifest
+        images = io.read_table(tmp_path, "images")
+        assert images["prompt"].tolist() == ["a cat", "a cat"]
+        assert set(io.read_table(tmp_path, "detections")["image_id"]) == set(images["image_id"])
+        with pytest.raises(FileExistsError, match="incomplete run"):
+            run(tmp_path, ["a cat", "a dog"], n=2)
+
+    def test_tables_exist_before_the_first_chunk(self, tmp_path):
+        with pytest.raises(RuntimeError, match="detector crashed"):
+            run(tmp_path, detector=FakeDetector(fail_on_call=1))
+        assert io.read_table(tmp_path, "images").empty and io.read_table(tmp_path, "detections").empty
+        assert list(io.read_table(tmp_path, "images").columns) == tables.IMAGES_COLUMNS
 
     def test_refuses_to_overwrite_an_earlier_run(self, tmp_path):
-        first = pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
+        first, _ = run(tmp_path, ["a cat"], detector=FakeCaptioningDetector(), return_captions=True)[:2]
+        for name in ("images.csv", "detections.csv", "captions.csv", "manifest.json"):
+            other = tmp_path / f"only-{name}"
+            other.mkdir()
+            (other / name).write_text("x")
+            with pytest.raises(FileExistsError, match=re.escape(name)):
+                run(other, ["a dog"])
         with pytest.raises(FileExistsError, match="overwrite=True"):
-            pipeline.generate(FakeGenerator(), ["a dog"], 1, 7, tmp_path)
+            run(tmp_path, ["a dog"])
         assert io.read_table(tmp_path, "images")["image_id"].tolist() == first["image_id"].tolist()
-        second = pipeline.generate(FakeGenerator(), ["a dog"], 1, 7, tmp_path, overwrite=True)
+        second, _ = run(tmp_path, ["a dog"], overwrite=True)
         assert io.read_table(tmp_path, "images")["image_id"].tolist() == second["image_id"].tolist()
         assert io.read_manifest(tmp_path)["prompts"] == ["a dog"]
+        assert not (tmp_path / "captions.csv").exists()  # the earlier run's captions don't linger
 
-    def test_manifest_alone_also_blocks(self, tmp_path):
-        io.write_manifest({"source": "files"}, tmp_path)
-        with pytest.raises(FileExistsError, match="manifest.json"):
-            pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
-
-    def test_manifest(self, tmp_path):
-        pipeline.generate(FakeGenerator(), ["a cat", "a dog"], 2, 7, tmp_path)
+    def test_manifest(self, tmp_path, checker):
+        checker.flag_seeds = {seeds_of(["a cat"], 2)[0]}
+        run(tmp_path, ["a cat", "a dog"], n=2, save="unflagged", chunk_size=3)
         manifest = io.read_manifest(tmp_path)
-        assert manifest["source"] == "generated"
+        assert manifest["source"] == "generated" and manifest["complete"] is True
         assert manifest["base_seed"] == 7 and manifest["n_per_prompt"] == 2
         assert manifest["prompts"] == ["a cat", "a dog"]
-        assert manifest["generator"]["name"] == "fake-generator"
-        assert manifest["generator"]["config"] == {"version": 1}
-        assert manifest["generator"]["runtime_config"] == {"device": "cpu"}
-        assert "fake-generator" in manifest["generator"]["fingerprint"]
+        assert (manifest["save"], manifest["chunk_size"], manifest["residency"]) == ("unflagged", 3, "resident")
+        assert (manifest["n_images"], manifest["n_flagged"], manifest["n_saved"]) == (4, 1, 3)
+        for role, name, config in [("generator", "fake-generator", {"version": 1}),
+                                   ("safety_checker", "fake-checker", {"always_on": True, "version": 1}),
+                                   ("detector", "fake-detector", {"version": 1})]:
+            assert manifest[role]["name"] == name and manifest[role]["config"] == config
+            assert manifest[role]["fingerprint"] == fingerprint(name, config)
+            assert manifest[role]["recorded_at"] == manifest["created_at"]
+        assert manifest["safety_checker"]["runtime_config"] == {"device": "cpu"}  # the detector's device
         assert {"python", "concept_to_concept", "pandas", "numpy"} <= set(manifest["versions"])
-        assert "created_at" in manifest
 
-    def test_progress_is_logged_per_prompt(self, tmp_path, caplog):
-        # Quiet by default: the package adds no handler and sets no level.
+    def test_progress_is_logged_per_chunk(self, tmp_path, caplog, checker):
         package_logger = logging.getLogger("concept_to_concept")
         assert not package_logger.handlers and package_logger.level == logging.NOTSET
+        checker.flag_seeds = {seeds_of(["a cat"], 2)[1]}
         caplog.set_level(logging.INFO, logger="concept_to_concept")
-        pipeline.generate(FakeGenerator(), ["a cat", "a dog", "a bird"], 2, 7, tmp_path)
+        run(tmp_path, ["a cat", "a dog", "a bird"], n=2, chunk_size=4)
         records = [r for r in caplog.records if r.name == "concept_to_concept"]
         assert [r.getMessage() for r in records] == [
-            "generate: prompt 1/3 done, 2/6 images",
-            "generate: prompt 2/3 done, 4/6 images",
-            "generate: prompt 3/3 done, 6/6 images",
+            "generate_and_detect: 4/6 images, 1 flagged",
+            "generate_and_detect: 6/6 images, 1 flagged",
         ]
-        assert all(r.levelno == logging.INFO for r in records)
 
+    def test_swap_moves_models_per_chunk(self, tmp_path, checker):
+        moves = []
+        generator, detector = FakeGenerator(device="cuda"), FakeDetector(device="cuda:1")
+        generator.moves = checker.moves = detector.moves = moves
+        run(tmp_path, ["a cat"], n=3, generator=generator, detector=detector, residency="swap", chunk_size=2)
+        per_chunk = [("generator", "cuda"), ("generator", "cpu"), ("checker", "cuda:1"), ("detector", "cuda:1"),
+                     ("checker", "cpu"), ("detector", "cpu")]
+        assert moves == per_chunk * 2
+        assert checker.device == "cuda:1"
+
+    def test_resident_moves_nothing(self, tmp_path, checker):
+        moves = []
+        generator, detector = FakeGenerator(), FakeDetector()
+        generator.moves = checker.moves = detector.moves = moves
+        run(tmp_path, n=3, generator=generator, detector=detector, chunk_size=2)
+        assert moves == []
+
+    def test_swap_needs_to_and_no_cpu_offload(self, tmp_path):
+        class NoTo(FakeDetector):
+            to = None
+
+        class Offloading(FakeGenerator):
+            def runtime_config(self):
+                return {"device": "cuda", "cpu_offload": True}
+
+        with pytest.raises(TypeError, match="detector with a to"):
+            run(tmp_path, detector=NoTo(), residency="swap")
+        with pytest.raises(ValueError, match="cpu_offload"):
+            run(tmp_path, generator=Offloading(), residency="swap")
+
+
+class TestLoadSafetyChecker:
+    """The real _load_safety_checker (no weights load: SDSafetyChecker loads on first check)."""
+
+    @pytest.fixture(autouse=True)
+    def _needs_torch(self):
+        pytest.importorskip("torch")
+        pytest.importorskip("diffusers")
+
+    def test_default_checker(self):
+        from concept_to_concept.models.sd_safety_checker import DEFAULT_MODEL_ID, DEFAULT_REVISION
+
+        checker = REAL_LOAD_SAFETY_CHECKER(FakeGenerator(), "cpu")
+        assert checker.name == "sd-safety-checker" and checker._model is None
+        assert (checker.config()["model_id"], checker.config()["revision"]) == (DEFAULT_MODEL_ID, DEFAULT_REVISION)
+        assert checker.config()["always_on"] is True and checker.runtime_config()["device"] == "cpu"
+
+    def test_the_models_own_checker(self):
+        class Shipping(FakeGenerator):
+            def safety_checker_source(self):
+                return {"model_id": "org/sd15", "revision": "abc", "subfolder": "safety_checker"}
+
+        config = REAL_LOAD_SAFETY_CHECKER(Shipping(), "cpu").config()
+        assert (config["model_id"], config["revision"], config["safety_checker_subfolder"]) == (
+            "org/sd15", "abc", "safety_checker")
+
+    def test_none_means_default(self):
+        class NoChecker(FakeGenerator):
+            def safety_checker_source(self):
+                return None
+
+        from concept_to_concept.models.sd_safety_checker import DEFAULT_MODEL_ID
+
+        assert REAL_LOAD_SAFETY_CHECKER(NoChecker(), "cpu").config()["model_id"] == DEFAULT_MODEL_ID
+
+
+class TestRecordStage:
     def test_record_stage(self, tmp_path):
-        pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
+        run(tmp_path)
 
         class Stage:
-            name = "fake-detector"
+            name = "fake-extractor"
 
             def config(self):
                 return {"task": "x"}
@@ -132,11 +417,11 @@ class TestGenerate:
             def runtime_config(self):
                 return {"batch_size": 4}
 
-        manifest = pipeline.record_stage(tmp_path, "detector", Stage())
+        manifest = pipeline.record_stage(tmp_path, "extractor", Stage())
         assert io.read_manifest(tmp_path) == manifest
-        assert manifest["detector"]["config"] == {"task": "x"}
-        assert manifest["detector"]["runtime_config"] == {"batch_size": 4}
+        assert manifest["extractor"]["config"] == {"task": "x"}
         assert manifest["generator"]["name"] == "fake-generator"  # earlier stages kept
+        assert manifest["safety_checker"]["name"] == "fake-checker"
 
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -166,7 +451,7 @@ class TestManifestProvenance:
             git(package_dir, "ls-files", "--error-unmatch", "__init__.py")
         except subprocess.CalledProcessError:
             pytest.skip("the package is not tracked in a git checkout here")
-        pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
+        run(tmp_path)
         manifest = pipeline.record_stage(tmp_path, "detector", Stage())
         commit = git(package_dir, "rev-parse", "HEAD")
         dirty = bool(git(package_dir, "status", "--porcelain", "--untracked-files=no"))
@@ -175,7 +460,7 @@ class TestManifestProvenance:
 
     def test_recorded_at_per_stage(self, tmp_path):
         before = datetime.now(timezone.utc).replace(microsecond=0)
-        pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
+        run(tmp_path)
         generated = io.read_manifest(tmp_path)
         assert generated["generator"]["recorded_at"] == generated["created_at"]
         manifest = pipeline.record_stage(tmp_path, "detector", Stage())
@@ -185,7 +470,7 @@ class TestManifestProvenance:
         assert manifest["generator"]["recorded_at"] == generated["created_at"]  # earlier stage untouched
 
     def test_not_part_of_the_fingerprint(self, tmp_path):
-        pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path)
+        run(tmp_path)
         record = io.read_manifest(tmp_path)["generator"]
         from concept_to_concept.ids import fingerprint
 
@@ -233,7 +518,7 @@ class TestManifestProvenance:
             raise FileNotFoundError("git")
 
         monkeypatch.setattr(pipeline.subprocess, "run", no_git)
-        pipeline.generate(FakeGenerator(), ["a cat"], 1, 7, tmp_path / "run")
+        run(tmp_path / "run")
         manifest = io.read_manifest(tmp_path / "run")
         assert manifest["git_commit"] is None and manifest["generator"]["git_dirty"] is None
 
@@ -260,6 +545,8 @@ class TestImagesFromFiles:
         assert out["prompt"].tolist() == ["p1", "p1", "p2"]  # repeated prompts kept
         assert out["axis_age"].tolist() == ["young", "old", "young"]  # extra columns pass through
         assert out["seed"].isna().all()
+        assert out["sd_checker_flagged"].isna().all() and str(out["sd_checker_flagged"].dtype) == "boolean"
+        assert io.read_table(tmp_path / "run", "images")["sd_checker_flagged"].isna().all()
         assert out["image_path"].iloc[0] == str(source.resolve())  # files aren't copied
         for path in out["image_path"].iloc[1:]:
             assert path.startswith("images/")
@@ -283,6 +570,7 @@ class TestImagesFromFiles:
         assert str(out["seed"].dtype) == "Int64"
         assert out["seed"].iloc[0] == 2**40 + 1 and pd.isna(out["seed"].iloc[1])
         assert "seed" not in out.columns[len(tables.IMAGES_COLUMNS):]  # not duplicated as an extra column
+        assert list(out.columns) == tables.IMAGES_COLUMNS
 
     def test_refuses_to_overwrite_an_earlier_run(self, tmp_path):
         df = pd.DataFrame({"prompt": ["p"], "image": [png_bytes((1, 2, 3))]})
@@ -377,6 +665,13 @@ class FakeNoNegativePipeline(FakeDiffusersPipeline):
         return super().__call__(prompt, num_inference_steps, guidance_scale, height, width, generator)
 
 
+class FakeCheckerPipeline(FakeDiffusersPipeline):
+    """Like StableDiffusionPipeline, its constructor takes a safety checker."""
+
+    def __init__(self, safety_checker=None, requires_safety_checker=True):
+        super().__init__()
+
+
 class FakeTrueCfgPipeline(FakeDiffusersPipeline):
     def __call__(self, prompt, num_inference_steps, guidance_scale, height, width, generator,
                  negative_prompt=None, true_cfg_scale=1.0):
@@ -386,7 +681,8 @@ class FakeTrueCfgPipeline(FakeDiffusersPipeline):
 class TestDiffusersGenerator:
     """DiffusersGenerator against fake pipelines. model_index.json is served from tmp_path."""
 
-    FAKES = {cls.__name__: cls for cls in (FakeDiffusersPipeline, FakeNoNegativePipeline, FakeTrueCfgPipeline)}
+    FAKES = {cls.__name__: cls for cls in (FakeDiffusersPipeline, FakeNoNegativePipeline, FakeTrueCfgPipeline,
+                                           FakeCheckerPipeline)}
 
     @pytest.fixture(autouse=True)
     def _hub(self, tmp_path, monkeypatch):
@@ -397,12 +693,13 @@ class TestDiffusersGenerator:
 
         self.downloads = []
         self.class_name = "FakeDiffusersPipeline"
+        self.model_index = {}  # extra model_index.json entries, e.g. safety_checker
         monkeypatch.setattr(FakeDiffusersPipeline, "loaded", [])
 
         def fake_download(repo_id, filename, revision=None):
             self.downloads.append((repo_id, filename, revision))
             path = tmp_path / "model_index.json"
-            path.write_text(json.dumps({"_class_name": self.class_name}))
+            path.write_text(json.dumps({"_class_name": self.class_name, **self.model_index}))
             return str(path)
 
         real_get_task_class = auto_pipeline._get_task_class
@@ -546,8 +843,39 @@ class TestDiffusersGenerator:
         g.generate("a cat", [1])
         assert g._pipe.calls[0]["negative_prompt"] is None
 
-    def test_through_pipeline_generate(self, tmp_path):
-        out = pipeline.generate(self.make(negative_prompt=""), ["a cat", "a dog"], 2, 7, tmp_path / "run")
+    @pytest.mark.parametrize("entry", [None, [None, None]])
+    def test_no_safety_checker_shipped(self, entry):
+        if entry is not None:
+            self.model_index = {"safety_checker": entry}
+        assert self.make().safety_checker_source() is None
+
+    def test_ships_an_sd_safety_checker(self):
+        self.class_name = "FakeCheckerPipeline"
+        self.model_index = {"safety_checker": ["stable_diffusion", "StableDiffusionSafetyChecker"]}
+        g = self.make(revision="abc")
+        assert g.safety_checker_source() == {"model_id": "org/model", "revision": "abc", "subfolder": "safety_checker"}
+        g.generate("a cat", [1])
+        # Loaded without its own checker, so the pipeline can't black out images before detection.
+        kwargs = FakeDiffusersPipeline.loaded[-1][1]
+        assert kwargs["safety_checker"] is None and kwargs["requires_safety_checker"] is False
+
+    def test_other_checker_class_not_supported(self):
+        self.model_index = {"safety_checker": ["deepfloyd_if", "IFSafetyChecker"]}
+        with pytest.raises(NotImplementedError, match="IFSafetyChecker"):
+            self.make().safety_checker_source()
+
+    def test_no_checker_kwargs_for_pipelines_without_one(self):
+        self.make().generate("a cat", [1])
+        assert "safety_checker" not in FakeDiffusersPipeline.loaded[-1][1]
+
+    def test_to_moves_the_loaded_pipeline_only(self):
+        g = self.make()
+        g.to("cpu")  # not loaded yet: nothing to move
+        assert g._pipe is None and FakeDiffusersPipeline.loaded == []
+
+    def test_through_generate_and_detect(self, tmp_path):
+        out, _ = pipeline.generate_and_detect(self.make(negative_prompt=""), FakeDetector(), ["a cat", "a dog"], 2, 7,
+                                              tmp_path / "run")
         tables.validate_images(out)
         assert len(out) == 4 and out["image_id"].is_unique
         generator = io.read_manifest(tmp_path / "run")["generator"]

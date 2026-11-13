@@ -275,13 +275,21 @@ def concept_examples(
     largest-area box when that image's scores are all null. If False, every box of the
     concept in each sampled image is returned.
 
+    Only images with an image_path are sampled: unsaved images (save="none", or flagged by
+    the safety checker) have no file to show.
+
     Returns columns [image_id, prompt, image_path, x1, y1, x2, y2], in sampled order.
-    Raises ValueError if the concept never appears in the restricted images.
+    Raises ValueError if the concept never appears in the restricted images, or appears only
+    in unsaved ones.
     """
     concepts, images = _restrict(concepts, images, prompts, strict)
     boxes = concepts[concepts["concept"] == concept]
     if boxes.empty:
         raise ValueError(f"concept {concept!r} does not appear in any image")
+    saved = images.loc[images["image_path"].notna(), "image_id"]
+    boxes = boxes[boxes["image_id"].isin(saved)]
+    if boxes.empty:
+        raise ValueError(f"concept {concept!r} appears only in images that were not saved (image_path is null)")
 
     # Sort before sampling so the result depends only on the seed, not on row order.
     image_ids = np.sort(boxes["image_id"].unique())
