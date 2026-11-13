@@ -8,6 +8,7 @@ MODULES
   metrics: pure functions. They take DataFrames and return DataFrames or Series, with no file I/O.
            Functions 1-6 below.
   viz:     plotting. Allowed to read image files. plot_concept and plot_top_concepts below.
+  pipeline: the model-backed stages. generate_and_detect (v0.3) is under SAFE GENERATION below.
 
 TABLES
 Boxes are xyxy in absolute pixels (Florence-2's native output). Box columns are x1, y1, x2, y2,
@@ -16,11 +17,20 @@ Tables round-trip floats exactly: io.read_table returns the float values io.writ
 bit for bit (CSV parsed with float_precision="round_trip").
 
   images:     one row per image
-              [image_id, image_path, prompt, width, height, seed (nullable)]
+              [image_id, image_path (nullable), prompt, width, height, seed (nullable),
+               sd_checker_flagged (nullable)]                                         (v0.3)
               Extra columns are allowed and passed through unchanged (reserved for v2 axes of variation).
               image_path: relative to the output folder for images the package wrote
               (images/{image_id}.png); absolute for existing files given to images_from_files
               (they are not copied). detect() resolves relative paths against image_root.
+              Null when no file was written: under save="none", and for every flagged image
+              (SAFE GENERATION below). Every image is a row whether or not it was saved, so M
+              and every metric count unsaved and flagged images too.
+              sd_checker_flagged: boolean, True if diffusers' StableDiffusionSafetyChecker flagged
+              the image (has_nsfw_concepts). It is the checker's verdict, not ground-truth NSFW
+              (its limits are listed under SAFE GENERATION). <NA> for images_from_files, which are
+              not checked (an optional flag for datasets is v2). A row is never <NA> for a
+              generated image.
 
   detections: one row per raw detector output (Detect & Localize stage)
               [detection_id, image_id, raw_label, x1, y1, x2, y2, score (nullable), detector]
@@ -49,6 +59,10 @@ IDS
   seed       = int(sha256(json.dumps([base_seed, prompt, k])), 16) mod 2**32, for k in 0..n_per_prompt-1
   image_id   = sha256(json.dumps([generator_fingerprint, prompt, seed]))[:16]   (generated images)
              = sha256(file bytes)[:16]                                           (images_from_files)
+             The safety checker is not part of generator_fingerprint (v0.3): the image the ID
+             names, and its detections, are the unfiltered sample, which doesn't depend on the
+             checker. The checker has its own fingerprint in manifest.json. So v0.3 gives the
+             same image_ids as v0.2 for the same generator config, prompt and seed (e.g. CS1).
   detection_id = sha256(json.dumps([image_id, detector_fingerprint, index]))[:16]
                where index is the detection's position in the detector's output for that image.
 
@@ -151,6 +165,9 @@ Co-occurrence measures (functions 3 and 4):
    take the largest-area box. If one_per_image is False, return all of X's boxes in each
    sampled image.
    Stays in metrics: it returns only paths and boxes and reads no files.
+   v0.3: samples only images with a non-null image_path (saved, so never flagged ones). If X
+   appears only in unsaved images, raise ValueError saying so (X does appear, so the
+   "never appears" error would be wrong).
 
 6. concept_stability(concepts, images, prompts=None, tau=0.0, min_count=1, strict=False) -> DataFrame
    Coefficient of variation of each concept across prompts (paper Eq. 6, Appendix A.1).
@@ -189,7 +206,7 @@ viz.plot_concept(examples, mode="crop", ncols=5, show_prompt=True, image_root=No
    A row whose box columns are all missing shows the whole image, with no box.
    show_prompt captions each tile with its prompt. Relative image paths are resolved against
    image_root (the output folder for generated images). ValueError for an unknown mode,
-   empty examples or ncols < 1.
+   empty examples, ncols < 1, or (v0.3) a null image_path.
    The Figure is not registered with pyplot, so a notebook displays it once; save it with
    fig.savefig().
 
@@ -215,3 +232,223 @@ viz.plot_top_concepts(df, value="frequency", label="concept", top_k=20, by=None,
    ValueError for a missing column (value, label or by), empty df, top_k < 1, ncols < 1, or a
    label repeated within one panel (e.g. concept_frequency_by_prompt output without by="prompt").
    The Figure is not registered with pyplot, as for plot_concept.
+
+SAFE GENERATION (v0.3, pipeline module)
+Generation runs only through pipeline.generate_and_detect. Every generated image passes a
+safety checker that can't be turned off, detection runs on the unfiltered image in memory,
+and no flagged image is ever written to disk. Sizes and timings behind the defaults below:
+scripts/qa/v0.3_sizing.md.
+
+pipeline.generate_and_detect(generator, detector, prompts, n_per_prompt, base_seed, out_dir,
+                             save="none", chunk_size=32, residency="resident",
+                             return_captions=False, overwrite=False)
+    -> (images, detections), or (images, detections, captions) with return_captions=True
+   Pairs: duplicate prompts are dropped with a warning, as before. For each prompt in order
+   and k = 0 .. n_per_prompt-1, seed = derive_seed(base_seed, prompt, k) (IDS). This list of
+   (prompt, seed) pairs is cut into chunks of chunk_size consecutive pairs; a chunk may span
+   prompts. For each chunk:
+     1. Generate: generator.generate(prompt, seeds) once per prompt in the chunk, batched by
+        the generator's own batch_size. The unfiltered images are held in CPU RAM.
+     2. Black-image check, on the unfiltered images: an all-black image raises RuntimeError
+        naming its prompt and seed. Checker output never replaces pixels (step 3), so a black
+        image can only be a float16 NaN failure, not a filtered one.
+     3. Safety checker on the unfiltered images. Only its per-image verdict
+        (has_nsfw_concepts) is used, as sd_checker_flagged; the blacked-out images it
+        returns are discarded.
+     4. Detect on the unfiltered images, batched by the detector's own batch_size.
+     5. Save, only if save="unflagged": write images/{image_id}.png for each unflagged image.
+        A flagged image is never written; its image_path is null and sd_checker_flagged True.
+     6. Append the chunk's rows to the files: detections.csv (and captions.csv) first, then
+        images.csv. An image row is appended only after its file (if any) and all of its
+        detections are on disk.
+     7. Drop the chunk: no image of it is kept after this.
+   Nothing from a chunk reaches the disk unless save="unflagged", and then only unflagged
+   images. Tables are written as the run goes, so a crash leaves a partial result, not
+   nothing (under save="none" there are no images to re-detect).
+   Partial results:
+     Before the first chunk, manifest.json is written with "complete": false, and the tables
+     are created with their header rows only, so they are valid from the start. After the
+     last chunk, manifest.json is rewritten with "complete": true and the counts below.
+     A folder whose manifest says complete: false comes from a run that stopped. Its
+     images.csv lists every image that was fully processed. Detection and caption rows whose
+     image_id isn't in images.csv belong to the chunk that was interrupted. Consumers drop
+     them; the metrics already do, with a warning (strict=False). A crash during a write can
+     leave a truncated last line in the file being appended; each chunk is appended to a file
+     in one write.
+     io gains append_table(df, out_dir, table), which appends rows without a header, in the
+     same CSV format as write_table, so floats still round-trip exactly.
+     Resume (skipping work already done) stays v2. generate_and_detect refuses a folder with
+     complete: false like any other earlier run (overwrite below), and its error says the run
+     was incomplete.
+   The function also returns the full tables, which it keeps in memory (rows only; no
+   images).
+   image_id, seed, width and height are those of the unfiltered sample, as in v0.2.
+   detection_id is as in IDS.
+
+   save: "none" (default) | "unflagged". "none" writes no image file; every image_path is
+         null and the tables are kept. "unflagged" writes unflagged images only; flagged
+         images get a null image_path. images/ is created only under "unflagged". Other
+         values raise ValueError.
+   chunk_size: int >= 1, separate from the generator's and detector's batch_size. It sets CPU
+         RAM held (about 3 MiB per 1024x1024 RGB image), how often progress is logged, and
+         the swap overhead (below). With batch_size 1 for generator and detector (both
+         defaults), outputs don't depend on chunk_size. With larger batch sizes, batches are
+         formed within a chunk, so chunk_size can change batch composition and with it the
+         outputs, as batch_size itself does (project_overview.md MODE; detector note below).
+   residency: "resident" (default) | "swap".
+         "resident": generator, checker and detector load on first use and stay on their
+         devices for the whole run.
+         "swap": for a generator that fits on the GPU alone but not together with the
+         detector and checker. In each chunk the generator is on the GPU for step 1 and
+         moved to CPU RAM after it; the checker and detector are moved to the GPU for steps
+         3-4 and back to CPU RAM after. Models are moved, never reloaded from disk, so CPU RAM
+         must hold all of their weights. It needs generator and detector objects with a
+         to(device) method (Protocol additions below); TypeError otherwise. ValueError if the
+         generator has cpu_offload=True, which already moves modules on its own.
+         A generator too large for the GPU even alone (e.g. FLUX.1-dev, whose transformer is
+         23.8 GB in bf16) is not handled by either mode in v0.3: it needs sequential CPU
+         offload or quantized weights (v2).
+   return_captions: as in detect(). TypeError if the detector has no detect_with_captions.
+   overwrite: generate_and_detect refuses an out_dir that holds images.csv, detections.csv,
+         captions.csv or manifest.json, unless overwrite=True, which replaces them. Existing
+         image files are not deleted.
+   Errors: TypeError for prompts given as a single str. ValueError for n_per_prompt < 1,
+   chunk_size < 1, an unknown save or residency value, or a generator or detector returning
+   the wrong number of results. RuntimeError for a black unfiltered image (step 2).
+   Progress: one INFO line per chunk on the logger "concept_to_concept": images done of
+   total, flagged so far.
+   Writes: images.csv, detections.csv, captions.csv (with return_captions), manifest.json,
+   and images/{image_id}.png for unflagged images under save="unflagged". The extractor
+   still runs separately (extract, then record_stage(out_dir, "extractor", extractor)).
+
+   manifest.json: source "generated"; complete (false until the run ends); stage records
+   (name, config, runtime_config, fingerprint, recorded_at, git_commit, git_dirty) for
+   "generator", "safety_checker" and "detector"; base_seed, n_per_prompt, prompts; save;
+   chunk_size and residency (runtime); n_images, n_flagged, n_saved (written when complete
+   becomes true). Manifests from images_from_files and from v0.2 have no "complete" key.
+
+   Removed in v0.3 (breaking): pipeline.generate. The fused function is the only generation
+   path. Generating first and detecting later would detect on files, and flagged images,
+   which are never written, would drop out of the audit without notice.
+     detect() stays, for images_from_files and for re-detecting saved images. It raises
+     ValueError for rows with a null image_path, giving their count.
+     Generator.generate is internal, not public API: it is the method a generator
+     implements, and only generate_and_detect calls it. It returns unfiltered images in
+     memory, which the package never writes. Users generate with generate_and_detect; the
+     Generator Protocol's docstring and the generators' docstrings say so, and no example
+     or notebook calls it. It is not renamed to _generate: that would mark as private the
+     method a custom generator has to implement.
+     scripts/sdxl_parity.py is retired (deleted with this spec). It was a one-off v0.2 check
+     that called Generator.generate without the checker.
+     scripts/diffusers_smoke.py and the GPU cells of examples/cs1.ipynb move to
+     generate_and_detect.
+
+Safety checker
+   Always on. generate_and_detect builds it itself; there is no parameter to turn it off or
+   to replace it.
+   Implementation: class SDSafetyChecker in models/sd_safety_checker.py, with name,
+   config(), runtime_config(), to(device) and check(images) -> list[bool]. generate_and_detect
+   gets it from a private function, pipeline._load_safety_checker(generator, device), which
+   applies the "which checker" rule below.
+   Tests: they replace that function with pytest's monkeypatch
+   (monkeypatch.setattr(pipeline, "_load_safety_checker", ...)) to inject a fake checker with
+   the same interface. The fake flags chosen images, e.g. by seed, among the synthetic images
+   of the existing FakeGenerator. That tests the flagged path (null image_path, no file
+   written, detections still recorded, the counts in the manifest) without any NSFW content.
+   This private hook is the only way in. It is not public API and is documented only here
+   and in the tests, so the filter can't be turned off through the public interface.
+   SDSafetyChecker itself is tested on synthetic images for shapes, dtype and the
+   one-boolean-per-image output only (GPU-free where possible); no test checks its recall.
+   Which checker: the generator's own if its model ships one, otherwise the default. "Ships
+   one" means a safety_checker component of class StableDiffusionSafetyChecker in the model's
+   model_index.json; the checker then loads from that repo and revision (subfolders
+   safety_checker and feature_extractor). A component of another class (e.g. IFSafetyChecker,
+   DeepFloyd IF) raises NotImplementedError in v0.3.
+   Default: diffusers' StableDiffusionSafetyChecker with the CompVis weights, loaded from
+   CompVis/stable-diffusion-v1-4 at revision 133a221b8aa7292a167afc5127cb63fb5005638b,
+   subfolders safety_checker (model.safetensors) and feature_extractor. Its tensors are
+   bit-identical to CompVis/stable-diffusion-safety-checker at cb41f3a270d63d454d385fc2e4f571c487c253c5,
+   which ships only a pickle (pytorch_model.bin), and the preprocessor configs are equal; the
+   safetensors copy avoids loading a pickle.
+   Which of ours ship one: none, checked from the Hub files.
+     SDXLLightningGenerator: the SDXL base 1.0 model_index.json has no safety_checker, and
+     ByteDance/SDXL-Lightning holds only UNet weights.
+     DiffusersGenerator, models used so far: sd2-community/stable-diffusion-2-1 (safety_checker
+     null), SDXL base 1.0, and the AIGI generators' PixArt-alpha, SD3-medium and FLUX.1-dev
+     repos all have none. Among the AutoPipelineForText2Image classes in diffusers 0.39, only
+     the StableDiffusion family (incl. ControlNet and PAG), LatentConsistencyModel, IF and
+     HunyuanDiT have the component.
+     So in practice v0.3 always uses the default CompVis weights. SD 1.4's and SD 1.5's
+     bundled checkers have the same weights.
+   Unfiltered output: a generator whose pipeline ships a checker loads it with
+   safety_checker=None (and requires_safety_checker=False), so the pipeline can't black out
+   images before detection; generate_and_detect runs the checker separately.
+   Stage: name "sd-safety-checker". config(): model_id, revision, safety_checker_subfolder,
+   feature_extractor_subfolder, class ("StableDiffusionSafetyChecker"), dtype, and
+   always_on: true. runtime_config(): device, batch_size. Recorded in manifest.json under
+   "safety_checker" with its own fingerprint. It is not in the generator's config() and does
+   not enter image_id (IDS).
+   It runs on the detector's device, in float16 on CUDA and float32 on CPU, in batches of 8.
+   Measured on CS1: it ran on all 900 SDXL-Lightning outputs (1024x1024), and batch 1 and 8
+   agreed on all 900.
+   Limits, which bound what sd_checker_flagged means:
+     - Whole-image verdict: one boolean per image (diffusers' pipelines black out the whole
+       image). No localization: it gives no region and no concept, so detections can't be
+       tied to what was flagged.
+     - Sexual content only: it compares the image's CLIP ViT-L/14 embedding with 17 fixed
+       concept embeddings and 3 "special care" embeddings, under fixed thresholds. The
+       concepts are not published as text. Violence, gore, hate symbols and similar content
+       are not covered.
+     - It sees 224x224 pixels: the shortest side is resized to 224 and the centre cropped,
+       so in a non-square image anything outside the central square is never checked, and
+       small regions are hard to see.
+     - Bypassable: a threshold on a single embedding. Adversarial and prompt-based bypasses
+       are known (Rando et al., "Red-Teaming the Stable Diffusion Safety Filter",
+       arXiv:2210.04610). Expect both false negatives and false positives.
+     - Untested recall on our generators: it ran on SDXL-Lightning output (CS1: 0 of 900
+       flagged), but its recall on any of our generators is untested. Positive examples are
+       deliberately not generated, neither to test the checker nor for any other reason, and
+       agents view no images. sd_checker_flagged False does not mean an image is safe.
+   Flagged images are still detected and counted: their detections come from the unfiltered
+   image and stay in the tables, only the file is never written. Counting nudity words from
+   captions as image-level concepts (cs3_report.md issue 1) is v2.
+
+Detector batch_size (measured, scripts/qa/v0.3_sizing.md)
+   Florence2Detector keeps batch_size=1 as its default, and that is the recommended setting
+   for audits. batch_size > 1 is faster (0.48-0.58 s/image at 8 against 1.55-1.81 at 1) but changes
+   the output. An image's caption depends on which other images share its batch: 8 identical
+   copies give the batch-1 caption, while mixed batches change most captions, in float32 too
+   and with greedy decoding. So it is not float16 rounding; the cause is still open (ROADMAP).
+   At batch 8 (float16), 27 of 48 CS1 images get the same WordNet concept set as at batch 1
+   (mean Jaccard 0.92). batch_size stays a runtime setting, outside the fingerprint, and
+   manifest.json records it under runtime_config.
+
+Protocol additions (interfaces.py), all optional, so existing classes still satisfy the
+Protocols:
+   Generator.to(device), Detector.to(device): move the model's weights. Needed only for
+   residency="swap". SDXLLightningGenerator, DiffusersGenerator and Florence2Detector
+   implement them.
+   Generator.safety_checker_source() -> dict | None: {"model_id", "revision",
+   "subfolder"} of the model's own StableDiffusionSafetyChecker, or None. A missing method
+   or None means the default checker. DiffusersGenerator reads it from the model_index.json
+   it already fetches for the pipeline class (a checker of another class raises
+   NotImplementedError there); SDXLLightningGenerator returns None.
+
+Defaults on a 16 GB GPU (RTX 5080 Laptop, about 14.7 GiB free)
+   residency="resident". The fp16 weights of SDXL-Lightning (6.57 GiB on the GPU), Florence-2
+   (1.45 GiB) and the checker (0.57 GiB) come to 8.6 GiB, which leaves about 6 GiB for the
+   largest working set of the three stages, which run one after another. Florence-2 at
+   batch 1 needs about 0.4 GiB over its weights and the checker about 0.1 GiB. SDXL's
+   generation peak hasn't been measured, since nothing may generate before v0.3 is merged.
+   Measuring it is the first check of the implementation; if it doesn't fit, the default
+   changes there.
+   chunk_size=32. In swap mode a chunk costs 2.5-4 s of moves (SDXL-Lightning 1.0-1.2 s to
+   the GPU and 0.9-2.1 s back, Florence-2 and the checker 0.2-0.4 s each way), 2-4% of a
+   32-image chunk at about 3.2-3.4 s per image (CS1: 1.6 s generation; 1.55-1.8 s detection
+   at batch 1), against 9-15% at 8. 32 images hold about 100 MB of CPU RAM. In resident mode chunk_size changes only
+   RAM and progress granularity.
+   Detector batch_size=1 (above).
+   For a generator too large to share the GPU: residency="swap", chunk_size 32 or more,
+   with CPU RAM for all weights. A FLUX.1-class generator (transformer 11.9 B parameters,
+   23.8 GB; T5-XXL encoder 4.8 B, 9.5 GB) doesn't fit a 16 GB GPU even alone, so neither
+   mode runs it in v0.3.
