@@ -12,6 +12,7 @@ Branch `docs/v0.3.1-fixes` off `origin/main` (`98a26e2`, PR #16 merged, tag `v0.
 - `project_overview.md`, DiffusersGenerator: the pipeline class is needed early because `generate_and_detect` (not the removed `generate`) computes the fingerprint before the first `generate()` call.
 - CHANGELOG v0.3.1: the review fixes' entry said they were on `release/v0.3.0` after `c62d5de`. They are on `fix/v0.3.0-review` off `d9c8fb2`.
 - `scripts/qa/cs1_report.md`: a line above Reproduce says those commands are for v0.1/v0.2 and don't run on v0.3+.
+- `project_overview.md`, logging and manifest paragraphs: they described the removed `generate`, with "from v0.3" notes added. They now describe what `generate_and_detect` does: one INFO line per chunk (images done of total, flagged so far), and its manifest fields (stage records for generator, safety checker and detector; base_seed, n_per_prompt, prompts, save, chunk_size, residency; `complete`, then n_images, n_flagged, n_saved).
 
 ## v0.3.1 (2026-11-13)
 
