@@ -6,10 +6,10 @@
     detect(detector, images)                                → detections table
     extract(extractor, detections)                          → concepts table
 
-Each stage takes and returns DataFrames (see functions_spec.md, TABLES), so any stage can be
+Each stage takes and returns DataFrames (see docs/functions_spec.md, TABLES), so any stage can be
 run on its own or with a different model. generate_and_detect is the only way to generate:
 every image passes the safety checker, detection runs on the unfiltered image in memory, and
-no flagged image is written (functions_spec.md, SAFE GENERATION). It and images_from_files
+no flagged image is written (docs/functions_spec.md, SAFE GENERATION). It and images_from_files
 write images.csv and manifest.json into out_dir; record_stage adds a detector or extractor to
 the manifest.
 
@@ -199,7 +199,7 @@ def _load_safety_checker(generator: Generator, device: str | None) -> Any:
     ships one (generator.safety_checker_source()), otherwise the default CompVis weights.
 
     Private on purpose: generate_and_detect has no parameter to replace or disable the checker.
-    Tests monkeypatch this function to inject a fake one (functions_spec.md, SAFE GENERATION).
+    Tests monkeypatch this function to inject a fake one (docs/functions_spec.md, SAFE GENERATION).
     """
     from .models.sd_safety_checker import SDSafetyChecker
 
@@ -269,7 +269,7 @@ def generate_and_detect(
 ) -> tuple[pd.DataFrame, pd.DataFrame] | tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Generate n_per_prompt images per prompt, check and detect them, and return the tables.
 
-    The only way to generate (functions_spec.md, SAFE GENERATION). The (prompt, seed) pairs
+    The only way to generate (docs/functions_spec.md, SAFE GENERATION). The (prompt, seed) pairs
     are processed chunk_size at a time: generate, black-image check, safety checker, detect on
     the unfiltered images, save, append the chunk's rows to the table files, drop the chunk.
     The k-th image of a prompt uses seed derive_seed(base_seed, prompt, k), and its ID depends

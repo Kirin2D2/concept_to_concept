@@ -1,6 +1,6 @@
 """Column definitions and validation for the images, detections and concepts tables.
 
-Boxes are xyxy in absolute pixels. See functions_spec.md, TABLES.
+Boxes are xyxy in absolute pixels. See docs/functions_spec.md, TABLES.
 """
 
 from __future__ import annotations

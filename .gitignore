@@ -8,3 +8,7 @@ build/
 
 # Old outputs kept temporarily as a reference; delete after the Case Study 1 reproduction.
 _pending_deletion/
+
+# Output folders of examples/getting_started.ipynb.
+tutorial_run/
+tutorial_files/

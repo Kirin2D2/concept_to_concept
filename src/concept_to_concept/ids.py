@@ -1,4 +1,4 @@
-"""Deterministic seeds and IDs. See functions_spec.md, IDS.
+"""Deterministic seeds and IDs. See docs/functions_spec.md, IDS.
 
 Every ID is a hash of its inputs, so IDs don't change when prompts are reordered or added,
 and don't collide across runs or generators. Inputs are encoded as a JSON list before

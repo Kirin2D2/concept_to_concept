@@ -14,6 +14,40 @@ Branch `docs/v0.3.1-fixes` off `origin/main` (`98a26e2`, PR #16 merged, tag `v0.
 - `scripts/qa/cs1_report.md`: a line above Reproduce says those commands are for v0.1/v0.2 and don't run on v0.3+.
 - `project_overview.md`, logging and manifest paragraphs: they described the removed `generate`, with "from v0.3" notes added. They now describe what `generate_and_detect` does: one INFO line per chunk (images done of total, flagged so far), and its manifest fields (stage records for generator, safety checker and detector; base_seed, n_per_prompt, prompts, save, chunk_size, residency; `complete`, then n_images, n_flagged, n_saved).
 
+### License
+
+Branch `docs/readme-tutorial` off `origin/main` (`8c1255e`, PR #17 merged). This section and the README, Getting-started tutorial and Docs moved to `docs/` sections below are on it.
+
+- New `LICENSE` at the repo root: MIT, `Copyright (c) 2026 Kirin Danek`. Before, the repo had no license, so by default nobody else could reuse the code.
+- `pyproject.toml`: `license = "MIT"` and `license-files = ["LICENSE"]` under `[project]` (PEP 639 form), so the package metadata names the license and the wheel ships the file.
+
+### README
+
+- New `README.md`, a minimal starting point modelled on TransformerLens's: summary, install, quick start (`generate_and_detect`, `extract`, two metrics), links to `examples/cs1.ipynb` and `examples/metrics.ipynb` as tutorials, license.
+- `pyproject.toml`: `readme` is now `README.md` (was `project_overview.md`), so the package's long description is the README.
+- Citation section with the paper's BibTeX, as served by arXiv (`arxiv.org/bibtex/2410.04634`). No `CITATION.cff`: users are asked to cite the paper, not the package.
+
+### Getting-started tutorial
+
+- New `examples/getting_started.ipynb`, committed with its outputs. Sections, numbered as the steps of the intro table (0 setup; 1a generate and detect or 1b bring your own images; 2 extract; 3 measure and plot): intro (paper link; the example follows the paper's jogging × age study), setup (installs from GitHub in Colab, `pip install -e ".[all]"` locally; stops without a GPU; INFO logging), `generate_and_detect` (SDXL-Lightning + Florence-2, the paper's three jogging prompts × 8 images, `save="unflagged"`), `images_from_files` + `detect` on 6 of the saved images, `extract` (WordNet, default `noun_filter`), three metrics (`concept_frequency`, `concept_frequency_by_prompt`, `cooccurs_with(measure="conditional")`) with a pointer to `metrics.ipynb` and `docs/functions_spec.md` for the rest, `plot_top_concepts` and `plot_concept`, next steps (`DiffusersGenerator`, own datasets). Colab metadata asks for a T4 GPU. Not mentioned: Case Study 1 by name, the QA run.
+- Setup hides the model libraries' warnings and progress bars (diffusers, transformers, `FutureWarning`); the package's own progress lines stay. The 1b table hides `image_path`, so no local path is in the saved outputs. The by-prompt table is put in the order of `PROMPTS` (young, middle-aged, old).
+- Executed with `jupyter nbconvert --execute` on an RTX 5080 Laptop GPU: 24 images, 0 flagged by the safety checker. Two runs gave identical image IDs, captions, detections and frequencies. The image outputs were checked by a person, not by an agent. Not yet run: the Colab install and a T4 run (memory fit).
+- `.gitignore`: the notebook's output folders `tutorial_run/` and `tutorial_files/`.
+- README: Tutorials lists it first, with an "open in Colab" link. The Colab links resolve once the notebook is on `main`.
+- **`examples/cs1.ipynb` moved out of the repo**, to the maintainer's QA records with the CS1 run data it reads (it also read `_pending_deletion/`, so it never ran outside this machine). `getting_started.ipynb` replaces it as the tutorial. Removed from the README's Tutorials; `docs/project_overview.md` v1.0 plan now ships `getting_started.ipynb` and `metrics.ipynb`. ROADMAP history lines and `functions_spec.md` SAFE GENERATION still name `examples/cs1.ipynb`: they record v0.2/v0.3.
+- `examples/metrics.ipynb` stays (to become the fuller metrics demo that `getting_started.ipynb` points to). Its intro no longer points to `cs1.ipynb` and says the run data is not distributed, so the notebook is for reading, with `getting_started.ipynb` for running on your own data.
+
+### Docs moved to `docs/`
+
+- `functions_spec.md` and `project_overview.md` moved from the repo root to `docs/` (`git mv`), so the README is the entry point.
+- References updated to the new paths: module docstrings in `__init__.py`, `ids.py`, `interfaces.py`, `metrics.py`, `pipeline.py` (4), `tables.py`, `models/sd_safety_checker.py`, `models/wordnet.py`; two markdown cells each in `examples/cs1.ipynb` and `examples/metrics.ipynb` (outputs untouched); `scripts/qa/v0.3_sizing.md`; and `scripts/qa/cs1_run.py`, whose docstring also drops a stale "line 66". Text only, no behaviour change.
+- `docs/project_overview.md`, opening (was lines 1–8, written as the original task brief: "I recreated…", "I'd like to…", "the attached diagram"): rewritten as a present-tense statement of the package. Overview says what the package does and that it started from the paper's method and goes beyond it, with examples rather than a list (the sections below and `functions_spec.md` say where it differs). New Origins paragraph: the rewrite started 2026-10-08; the earlier recreation of the paper's code is archived on `archive/pre-rewrite` (tag `v0-pre-rewrite`) and is what "the old codebase" / "the old pipeline" mean in the file; these docs, not the paper, are the source of truth, and the paper is cited for its equations. Requirements and the widget note are reworded as statements; the diagram, which is not kept, is said to be written out in the stage sections and `functions_spec.md`. The later mentions of the old codebase (lines 30, 32, 67, 78, 80, 82 before this change) are unchanged: they give the reasons for current decisions. Nothing else in the file changed.
+- **QA records moved out of the repo.** `scripts/qa/` is removed from the branch (`git rm`; the files stay in the history behind earlier tags). They are kept by the maintainer outside the repo and are available to collaborators on request: `cs3_report.md` with the CS3 run data; `cs1_report.md`, `cs1_run.py`, `cs1_analyze.py` with the CS1 run; `v0.3_sizing.md`, `v0.3_sizing.py`, `v0.3_gpu_checks.py` with the v0.3 GPU checks. The non-QA scripts (`diffusers_smoke.py`, `detector_regression.py`, `florence_parity.py`) stay.
+  - `docs/project_overview.md` (CASE STUDIES) says once where QA records are and that they are cited as "QA record <file>"; every `scripts/qa/…` citation in both docs now reads that way. `functions_spec.md` SAFE GENERATION says the same and adds the hardware and date of the sizing measurements (RTX 5080 Laptop GPU, 16 GB, 2026-11-12).
+  - Where a citation stood in for evidence, the evidence is now stated: the v2 box-less concepts item (both docs) says that in Case Study 3 none of the 1,300 images got a nudity concept while 27 captions said "shirtless" or "naked"; the comment in `models/_diffusers.py` gives the 1,800 warnings of the CS1 run; the comment in `models/sd_safety_checker.py` says all 396 tensors were compared. Comments only in code; no behaviour change.
+  - `examples/cs1.ipynb` still cites `scripts/qa/cs1_report.md` (4 places): left for the tutorial rewrite.
+- Left as written, since they record the state at the time: earlier CHANGELOG entries, `scripts/qa/cs1_report.md` and `scripts/qa/cs3_report.md` (they cite `project_overview.md` line numbers of that time). The two docs' references to each other are bare file names and still hold in the same folder.
+
 ## v0.3.1 (2026-11-13)
 
 ### Fixes from the v0.3.0 code review

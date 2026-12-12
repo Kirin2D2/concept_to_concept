@@ -1,6 +1,6 @@
 """Interfaces for the model-backed pipeline stages.
 
-Each interface is named after its stage in project_overview.md:
+Each interface is named after its stage in docs/project_overview.md:
     Generator        → MODE / inference time
     Detector         → DETECT & LOCALIZE CONCEPTS
     ConceptExtractor → FILTER + CLEAN

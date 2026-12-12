@@ -1,7 +1,7 @@
 """Concept statistics over the images and concepts tables.
 
 All functions are pure: they take DataFrames and return DataFrames or Series, with no file I/O.
-Formulas and notation follow functions_spec.md. Equation numbers refer to Abdel Magid et al.,
+Formulas and notation follow docs/functions_spec.md. Equation numbers refer to Abdel Magid et al.,
 "Is What You Ask For What You Get?" (arXiv:2410.04634).
 
 Common optional parameters:
