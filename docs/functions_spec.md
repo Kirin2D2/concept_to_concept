@@ -238,8 +238,9 @@ viz.plot_top_concepts(df, value="frequency", label="concept", top_k=20, by=None,
 SAFE GENERATION (v0.3, pipeline module)
 Generation runs only through pipeline.generate_and_detect. Every generated image passes a
 safety checker that can't be turned off, detection runs on the unfiltered image in memory,
-and no flagged image is ever written to disk. Sizes and timings behind the defaults below:
-scripts/qa/v0.3_sizing.md.
+and no flagged image is ever written to disk. Sizes and timings behind the defaults below were
+measured on an RTX 5080 Laptop GPU (16 GB) on 2026-11-12 (QA record v0.3_sizing.md). QA records
+are kept by the maintainer outside this repo and are available to collaborators on request.
 
 pipeline.generate_and_detect(generator, detector, prompts, n_per_prompt, base_seed, out_dir,
                              save="none", chunk_size=32, residency="resident",
@@ -424,9 +425,11 @@ Safety checker
        agents view no images. sd_checker_flagged False does not mean an image is safe.
    Flagged images are still detected and counted: their detections come from the unfiltered
    image and stay in the tables, only the file is never written. Counting nudity words from
-   captions as image-level concepts (cs3_report.md issue 1) is v2.
+   captions as image-level concepts is v2: in Case Study 3, none of the 1,300 images got a
+   nudity concept while 27 captions said "shirtless" or "naked" (QA record cs3_report.md,
+   issue 1).
 
-Detector batch_size (measured, scripts/qa/v0.3_sizing.md)
+Detector batch_size (measured, QA record v0.3_sizing.md)
    Florence2Detector keeps batch_size=1 as its default, and that is the recommended setting
    for audits. batch_size > 1 is faster (0.48-0.58 s/image at 8 against 1.55-1.81 at 1) but changes
    the output. An image's caption depends on which other images share its batch: 8 identical
@@ -454,7 +457,7 @@ Defaults on a 16 GB GPU (RTX 5080 Laptop, about 14.7 GiB free)
    (1.45 GiB) and the checker (0.57 GiB) come to 8.6 GiB, which leaves about 6 GiB for the
    largest working set of the three stages, which run one after another. Florence-2 at
    batch 1 needs about 0.4 GiB over its weights and the checker about 0.1 GiB.
-   Measured in the implementation (scripts/qa/v0.3_sizing.md section 8): with all three
+   Measured in the implementation (QA record v0.3_sizing.md section 8): with all three
    resident, SDXL-Lightning's generation peaks at 12.51 GiB allocated, against 14.71 GiB
    free, so the resident default stands.
    chunk_size=32. In swap mode a chunk costs 2.5-4 s of moves (SDXL-Lightning 1.0-1.2 s to

@@ -1,4 +1,4 @@
-"""diffusers' StableDiffusionSafetyChecker as a pipeline stage (functions_spec.md, SAFE GENERATION).
+"""diffusers' StableDiffusionSafetyChecker as a pipeline stage (docs/functions_spec.md, SAFE GENERATION).
 
 Needs `pip install concept_to_concept[diffusers]`.
 
@@ -19,7 +19,8 @@ from typing import Any
 from PIL import Image
 
 # The CompVis weights, as safetensors. Bit-identical to CompVis/stable-diffusion-safety-checker
-# at cb41f3a270d63d454d385fc2e4f571c487c253c5, which ships only a pickle (scripts/qa/v0.3_sizing.md).
+# at cb41f3a270d63d454d385fc2e4f571c487c253c5, which ships only a pickle
+# (all 396 tensors compared in the v0.3 QA).
 DEFAULT_MODEL_ID = "CompVis/stable-diffusion-v1-4"
 DEFAULT_REVISION = "133a221b8aa7292a167afc5127cb63fb5005638b"
 CHECKER_CLASS = "StableDiffusionSafetyChecker"

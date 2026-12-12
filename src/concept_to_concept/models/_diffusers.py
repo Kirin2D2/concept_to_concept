@@ -6,7 +6,8 @@ import logging
 
 # diffusers (0.39) warns "There are modules in <class> that should be kept in float32: [...]"
 # from ModelMixin.to() on every dtype cast, even when the list is empty. The SDXL pipeline casts
-# its VAE up and back for each image, so a run printed it twice per image (cs1_report.md §6 #5).
+# its VAE up and back for each image, so a run printed it twice per image
+# (1,800 times in the 900-image Case Study 1 QA run).
 FLOAT32_LOGGER = "diffusers.models.modeling_utils"
 FLOAT32_MARKER = "should be kept in float32"
 

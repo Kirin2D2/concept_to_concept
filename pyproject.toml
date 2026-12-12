@@ -6,7 +6,9 @@ build-backend = "hatchling.build"
 name = "concept_to_concept"
 version = "0.3.1"
 description = "Concept-level audits of text-to-image generators."
-readme = "project_overview.md"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
     "numpy",

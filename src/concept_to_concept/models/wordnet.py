@@ -1,6 +1,6 @@
 """WordNet ConceptExtractor: the v1 Filter + Clean stage and the v1.0 default.
 
-A spaCy extractor is planned for v2 (project_overview.md, ROADMAP).
+A spaCy extractor is planned for v2 (docs/project_overview.md, ROADMAP).
 
 Needs `pip install concept_to_concept[wordnet]` (nltk). The WordNet data is downloaded on
 first use if it is missing, never at import time.
