@@ -48,6 +48,15 @@ Branch `docs/readme-tutorial` off `origin/main` (`8c1255e`, PR #17 merged). This
   - `examples/cs1.ipynb` still cites `scripts/qa/cs1_report.md` (4 places): left for the tutorial rewrite.
 - Left as written, since they record the state at the time: earlier CHANGELOG entries, `scripts/qa/cs1_report.md` and `scripts/qa/cs3_report.md` (they cite `project_overview.md` line numbers of that time). The two docs' references to each other are bare file names and still hold in the same folder.
 
+### Docs: ROADMAP follow-up
+
+Branch `docs/roadmap-followup` off `origin/main` (`0882d25`, PR #18 merged). `docs/project_overview.md` only.
+
+- Opening: "It is released on pip at v1.0" read as if the release had happened; now "It will be released on pip at v1.0". The package is at v0.3.1 (git tags, no pip release).
+- ROADMAP: new entry after v0.3 for PR #18 (LICENSE, README, docs moved to `docs/`, QA records out of the repo, `getting_started.ipynb` replacing `cs1.ipynb`).
+- ROADMAP v1.0: `examples/metrics.ipynb` is reworked before the release into a runnable demo of every metric, on data a user can produce with `getting_started.ipynb`.
+- ROADMAP v2 / LATER: optional CPU path for `getting_started.ipynb`, with sample images hosted outside git and downloaded in one cell.
+
 ## v0.3.1 (2026-11-13)
 
 ### Fixes from the v0.3.0 code review
