@@ -1,5 +1,5 @@
 Overview:
-concept_to_concept is a package for concept-level audits of text-to-image generators: generate images from prompts (or bring an existing dataset), detect and localize what is in them, turn the detections into concepts, and measure how concepts are distributed and co-occur across prompts. It started from the method of Concept2Concept (Abdel Magid et al., arXiv:2410.04634) and goes beyond the paper where an audit tool needs it, e.g. safe generation, other models and datasets, and more metrics. The sections below and functions_spec.md say what each stage does and where it differs from the paper. It is released on pip at v1.0 (ROADMAP).
+concept_to_concept is a package for concept-level audits of text-to-image generators: generate images from prompts (or bring an existing dataset), detect and localize what is in them, turn the detections into concepts, and measure how concepts are distributed and co-occur across prompts. It started from the method of Concept2Concept (Abdel Magid et al., arXiv:2410.04634) and goes beyond the paper where an audit tool needs it, e.g. safe generation, other models and datasets, and more metrics. The sections below and functions_spec.md say what each stage does and where it differs from the paper. It will be released on pip at v1.0 (ROADMAP).
 
 Origins:
 The rewrite started on 2026-10-08 (branch rewrite; CHANGELOG). Before it, this repository held a recreation of the paper's original code, which had limited functionality, inconsistent style and various errors. That code served only as a loose reference and is archived on branch archive/pre-rewrite (tag v0-pre-rewrite). In this file, "the old codebase" and "the old pipeline" mean that archived code. They are mentioned only to explain where a current decision came from. Design is no longer measured against it. This file (goals and design) and functions_spec.md (tables and metrics) are the source of truth. The paper is where the method came from and is cited for its equations, but where these docs differ from it or go beyond it, the docs are correct.
@@ -154,7 +154,9 @@ v0.3: safe generation, before any further generation. No generating code is run 
   - Implementation (feat/v0.3-safe-gen): with all models resident, SDXL-Lightning's generation peaks at 12.51 GiB of 14.71 GiB free, so the resident default stands. A 9 x 10 CS1 run reproduces CS1's image_ids, detections and captions exactly (QA record v0.3_sizing.md section 8). scripts/diffusers_smoke.py (now SDXL base with CS1 prompts) and the GPU cell 2a of examples/cs1.ipynb run through generate_and_detect.
   - Detector batch_size stays 1 by default: Florence-2 batches change captions with the other images in the batch (cause open, v2 item below).
 
-v1.0: pip release with WordNetExtractor as the default extractor, after review with the paper's author. Ships examples/getting_started.ipynb and examples/metrics.ipynb plus a README quickstart, which replaces the general pipeline walk-through.
+v0.3 docs follow-up (PR #18, docs only): MIT LICENSE; README (install, quick start, citation); functions_spec.md and project_overview.md moved to docs/; QA records moved out of the repo and cited as "QA record <file>"; examples/getting_started.ipynb replaces examples/cs1.ipynb as the tutorial (cs1.ipynb moved to the QA records).
+
+v1.0: pip release with WordNetExtractor as the default extractor, after review with the paper's author. Ships examples/getting_started.ipynb and examples/metrics.ipynb plus a README quickstart, which replaces the general pipeline walk-through. Before then, examples/metrics.ipynb is reworked into a runnable demo of every metric, on data a user can produce with getting_started.ipynb (which points to it).
 
 v2 / LATER
 - spaCy ConceptExtractor (design to be agreed first). Then re-run CS1 with it and compare against its v0.x WordNet baseline. The AIGI study re-extracts on its own side.
@@ -171,4 +173,5 @@ v2 / LATER
 - Merge synonyms; multi-word concepts ("Eiffel tower"); hierarchical concepts ("shoe" and "boot" → "footwear").
 - Axes of variation as structured columns (age=young, action=jogging) to compute p(C|action=jogging). The images table already passes extra columns through.
 - Make prompt optional for datasets.
+- Optional CPU path for examples/getting_started.ipynb: sample images hosted outside git (a release asset or a Hugging Face dataset), downloaded in one cell, so a user without a GPU can run steps 1b to 3.
 - Parquet.
